@@ -1,5 +1,5 @@
 - region "R2–4":
-  - text: R2–4 · 在 aaaaaaa 上 lin 1 个月前
+  - text: R2–4 · 在 aaaaaaa 上 lin 1 小时前
   - button "lin 的评论操作"
   - paragraph: 请核对边界条件
   - button "回复…"
