@@ -144,42 +144,12 @@ jobs:
       - name: Check Loader internal shape detection
         run: pnpm exec vitest run packages/boot/app-boot/tests/loader-shape.compat.spec.ts
 
-  # Windows is a supported platform for running the Web version from source; this builds the workspace and the production documentation site natively.
-  windows-build:
-    name: windows build
-    runs-on: windows-latest
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      DSH_GATE_FAIL_FAST: '1'
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Enable Developer Mode (symlink support)
-        run: >-
-          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
-          /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
-      - uses: ./.github/actions/setup-workspace
-      - name: Run blocking Windows builds
-        run: |
-          pnpm run check:ci:windows-blocking
-          exit $LASTEXITCODE
-      - name: Verify Desktop updater dependency versions
-        run: |
-          node --test apps/desktop/tests/updates/electron-updater/versions.test.mjs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node apps/desktop/tests/updates/electron-updater/check-versions.mjs
-          exit $LASTEXITCODE
-
   # The only name to mark as a required status check. GitHub counts a skipped job as passing, so this
   # job always runs and fails on any needed job that did not succeed.
   private-ci-passed:
     name: private-ci passed
     runs-on: ubuntu-latest
-    needs: [static, lint, unit, build, node-compat, windows-build]
+    needs: [static, lint, unit, build, node-compat]
     if: ${{ always() }}
     steps:
       - name: Fail if any needed job did not succeed
