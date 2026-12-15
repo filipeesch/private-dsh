@@ -445,8 +445,12 @@ export class SystemPrompt extends Service {
 
   private readonly layers = new ScopedLayers(
     scope => new PromptLayer(scope),
-    () => { this.ctx.emit('system-prompt/change') },
+    () => {
+      this.sectionTextCache.clear()
+      this.ctx.emit('system-prompt/change')
+    },
   )
+  private readonly sectionTextCache = new Map<PromptSection, string>()
   private readonly toolOrder: string[] | undefined
 
   constructor(ctx: Context, config: Config) {
@@ -491,6 +495,24 @@ export class SystemPrompt extends Service {
       layer => layer.sections.insert(section.name, section),
       { label: 'systemPrompt.section()' },
     )
+  }
+
+  /**
+   * Resolve one section's text and retain one shared reference while the
+   * provider keeps returning the same string value. Function providers still
+   * run on every assembly because their inputs may live in plugin state outside
+   * the assembly context. Any registration change clears the retained entries.
+   * @param section - section registration being assembled.
+   * @param context - current assembly context passed to function providers.
+   * @returns the section text for this assembly.
+   */
+  private resolveSectionText(section: PromptSection, context: AssembleContext): string {
+    if (typeof section.text !== 'function') return section.text
+    const text = section.text(context)
+    const cached = this.sectionTextCache.get(section)
+    if (cached === text) return cached
+    this.sectionTextCache.set(section, text)
+    return text
   }
 
   /**
@@ -666,7 +688,7 @@ export class SystemPrompt extends Service {
       .map((section) => {
         const assembled = {
           name: section.name,
-          text: typeof section.text === 'function' ? section.text(context) : section.text,
+          text: this.resolveSectionText(section, context),
           ...section.interpolate !== undefined ? { interpolate: section.interpolate } : {},
         }
         if (section.complete === true) completeSection = { ...assembled }

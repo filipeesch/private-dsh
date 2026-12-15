@@ -2223,6 +2223,20 @@ describe('JsonlSessionPersistence: scanLog unit', () => {
     ].join('\n'))) }).toThrow(/seq gap/)
   })
 
+  it('accepts pre-parsed rows and rejects them after completion', () => {
+    const header = Buffer.from(`${JSON.stringify(toHeaderLine(meta('scanner-parsed-rows')))}\n`)
+    const event = oneTurnLog()[0]
+    const rowBytes = Buffer.byteLength(JSON.stringify(event)) + 1
+    const scanner = new SessionLogScanner(header)
+    scanner.acceptParsedRow({ parsed: true, value: event, endByte: header.length + rowBytes })
+    scanner.acceptParsedRow({ parsed: false, endByte: header.length + rowBytes + 5 })
+    scanner.acceptInputBytes(header.length + rowBytes + 5)
+    const result = scanner.finish()
+    expect(result.events).toEqual([event])
+    expect(result.committedBytes).toBe(header.length + rowBytes)
+    expect(() => { scanner.acceptParsedRow({ parsed: false, endByte: 1 }) }).toThrow(/finished/)
+  })
+
   it('incrementally scans records split across reusable decoder chunks', () => {
     const header = Buffer.from(`${JSON.stringify(toHeaderLine(meta('incremental')))}\n`)
     const body = Buffer.from(`${oneTurnLog().map(event => JSON.stringify(event)).join('\n').replace('"hi"', '"你好"')}\n`)

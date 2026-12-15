@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "saúde do loop de eventos",
+    "description": "Meça o atraso do loop de eventos e a memória para expor travamentos da thread principal."
+  }
+}

@@ -345,6 +345,16 @@ function refuseForeignFormatVersion(parsed: object): void {
   )
 }
 
+/**
+ * Assert that the independently decodable first frame contains only the header record.
+ * @param plaintext - decompressed first frame bytes.
+ */
+export function assertZstdHeaderFrame(plaintext: Buffer): void {
+  if (plaintext.length === 0 || plaintext.indexOf(0x0A) !== plaintext.length - 1) {
+    throw new Error('corrupt Zstandard session log: first frame is not exactly one header line')
+  }
+}
+
 /** Parse one complete header record supplied independently from event rows. */
 function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; readonly restore: SessionFormatRestore } {
   if (record.length === 0 || record.at(-1) !== 0x0A || record.indexOf(0x0A) !== record.length - 1) {
@@ -377,45 +387,54 @@ function parseHeaderRecord(record: Buffer): { readonly meta: SessionHeader; read
   return { meta: fromHeaderLine(parsed).meta, restore }
 }
 
+/** Outcome of parsing one complete JSONL event record without restoring it. */
+export type ParsedEventRow =
+  | { readonly parsed: true; readonly value: unknown }
+  | { readonly parsed: false }
+
 /**
- * Incrementally scan complete JSONL event records after an independently
- * supplied header record. Newline search and byte offsets stay on raw buffers;
- * only complete records are decoded to UTF-8. A fragment crossing writes is
- * copied because a decoder may reuse its output buffer after `write()` returns.
+ * Parse one complete JSONL event record exactly as {@link SessionLogScanner} does.
+ * @param line - record bytes excluding its terminating newline.
+ * @returns the decoded JSON value, or a parse-failure marker handled by the scanner's recovery rules.
  */
-export class SessionLogScanner {
-  private readonly meta: SessionHeader
-  private readonly restore: SessionFormatRestore
-  private eventCount = 0
+export function parseEventRow(line: Buffer): ParsedEventRow {
+  try {
+    return { parsed: true, value: JSON.parse(line.toString('utf8')) as unknown }
+  } catch {
+    return { parsed: false }
+  }
+}
+
+/** One complete event record decoded off the main thread, with its absolute plaintext end offset. */
+export type SessionLogRowItem =
+  | { readonly parsed: true; readonly value: unknown; readonly endByte: number }
+  | { readonly parsed: false; readonly endByte: number }
+
+/**
+ * Split incoming plaintext chunks into complete newline-terminated records while
+ * retaining one incomplete fragment across chunks. Byte offsets are absolute
+ * from the start of the log, and a fragment crossing writes is copied because
+ * a decoder may reuse its output buffer after `feed()` advances.
+ */
+export class JsonlLineBuffer {
   private fragments: Buffer[] = []
   private fragmentBytes = 0
-  private inputBytes: number
-  private committedBytes: number
-  private eventLine = 0
-  private issue: Error | undefined
-  private finished = false
+  /** Absolute byte count supplied so far, including any header record. */
+  inputBytes: number
 
   /**
-   * Create an event scanner from exactly one newline-terminated header record.
-   * @param headerRecord - the complete first JSONL record, including its newline.
+   * @param initialBytes - bytes already supplied before the first chunk, typically the header record.
    */
-  constructor(
-    headerRecord: Buffer,
-    private readonly recovery: SessionFormatRecovery = 'recoverable',
-  ) {
-    const parsed = parseHeaderRecord(headerRecord)
-    this.meta = parsed.meta
-    this.restore = parsed.restore
-    this.inputBytes = headerRecord.length
-    this.committedBytes = headerRecord.length
+  constructor(initialBytes = 0) {
+    this.inputBytes = initialBytes
   }
 
   /**
-   * Consume the next raw plaintext chunk, retaining only an incomplete final record.
+   * Consume the next raw plaintext chunk and yield each complete record.
    * @param chunk - bytes immediately following all previously supplied bytes.
+   * @returns complete records with their absolute end offsets; a final partial record stays buffered.
    */
-  write(chunk: Buffer): void {
-    if (this.finished) throw new Error('cannot write to a finished session log scanner')
+  *feed(chunk: Buffer): Generator<{ readonly line: Buffer; readonly endByte: number }> {
     const chunkStart = this.inputBytes
     this.inputBytes += chunk.length
     let lineStart = 0
@@ -432,7 +451,7 @@ export class SessionLogScanner {
         this.fragments = []
         this.fragmentBytes = 0
       }
-      this.consumeEventLine(line, chunkStart + newline + 1)
+      yield { line, endByte: chunkStart + newline + 1 }
       lineStart = newline + 1
     }
     if (lineStart < chunk.length) {
@@ -440,6 +459,66 @@ export class SessionLogScanner {
       this.fragments.push(fragment)
       this.fragmentBytes += fragment.length
     }
+  }
+}
+
+/**
+ * Incrementally scan complete JSONL event records after an independently
+ * supplied header record. Newline search and byte offsets stay on raw buffers;
+ * only complete records are decoded to UTF-8.
+ */
+export class SessionLogScanner {
+  private readonly meta: SessionHeader
+  private readonly restore: SessionFormatRestore
+  private eventCount = 0
+  private readonly lines: JsonlLineBuffer
+  private committedBytes: number
+  private eventLine = 0
+  private issue: Error | undefined
+  private finished = false
+
+  /**
+   * Create an event scanner from exactly one newline-terminated header record.
+   * @param headerRecord - the complete first JSONL record, including its newline.
+   */
+  constructor(
+    headerRecord: Buffer,
+    private readonly recovery: SessionFormatRecovery = 'recoverable',
+  ) {
+    const parsed = parseHeaderRecord(headerRecord)
+    this.meta = parsed.meta
+    this.restore = parsed.restore
+    this.lines = new JsonlLineBuffer(headerRecord.length)
+    this.committedBytes = headerRecord.length
+  }
+
+  /**
+   * Consume the next raw plaintext chunk, retaining only an incomplete final record.
+   * @param chunk - bytes immediately following all previously supplied bytes.
+   */
+  write(chunk: Buffer): void {
+    if (this.finished) throw new Error('cannot write to a finished session log scanner')
+    for (const { line, endByte } of this.lines.feed(chunk)) {
+      this.consumeEventLine(line, endByte)
+    }
+  }
+
+  /**
+   * Consume one event row parsed off the main thread at its absolute plaintext end offset.
+   * @param row - parsed value or parse-failure marker, plus the record's end byte offset.
+   */
+  acceptParsedRow(row: SessionLogRowItem): void {
+    if (this.finished) throw new Error('cannot write to a finished session log scanner')
+    if (row.parsed) this.consumeDecodedEventLine(row.value, row.endByte)
+    else this.consumeUnparsableEventLine()
+  }
+
+  /**
+   * Advance the plaintext input cursor after all complete rows were consumed from an external producer.
+   * @param inputBytes - absolute plaintext bytes consumed from the log start.
+   */
+  acceptInputBytes(inputBytes: number): void {
+    this.lines.inputBytes = inputBytes
   }
 
   /**
@@ -452,7 +531,7 @@ export class SessionLogScanner {
     eventCount: SessionLogOffsetType
   } {
     return {
-      inputBytes: this.inputBytes,
+      inputBytes: this.lines.inputBytes,
       committedBytes: this.committedBytes,
       eventCount: SessionLogOffset(this.eventCount),
     }
@@ -474,19 +553,27 @@ export class SessionLogScanner {
     }
   }
 
-  /** Decode one complete event row and update the contiguous prefix. */
+  /** Decode one complete raw event row and update the contiguous prefix. */
   private consumeEventLine(line: Buffer, endByte: number): void {
-    this.eventLine += 1
-    let decoded: unknown
-    try {
-      decoded = JSON.parse(line.toString('utf8')) as unknown
-    } catch {
-      const issue = new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`)
-      if (this.recovery === 'strict') throw issue
-      this.issue ??= issue
+    const row = parseEventRow(line)
+    if (!row.parsed) {
+      this.consumeUnparsableEventLine()
       return
     }
+    this.consumeDecodedEventLine(row.value, endByte)
+  }
 
+  /** Record one row whose bytes are not valid JSON under the scanner's recovery policy. */
+  private consumeUnparsableEventLine(): void {
+    this.eventLine += 1
+    const issue = new Error(`corrupt session log: unparsable committed event at line ${this.eventLine}`)
+    if (this.recovery === 'strict') throw issue
+    this.issue ??= issue
+  }
+
+  /** Validate and restore one decoded event row and update the contiguous prefix. */
+  private consumeDecodedEventLine(decoded: unknown, endByte: number): void {
+    this.eventLine += 1
     // This scanner accepts only current-generation files. Owned structural refusal must
     // precede its recoverable-tail suppression, independently of the strict decoder state.
     try {

@@ -59,6 +59,13 @@ export default defineConfig([
   },
   {
     ...shared,
+    entry: { 'cold-read.worker': 'session-cold-read/cold-read.worker.ts' },
+    outDir: '.dsh-build/session-cold-read',
+    clean: true,
+    tsconfig: 'tsconfig.host.json',
+  },
+  {
+    ...shared,
     entry: {
       'conversation-fold.worker': 'conversation-fold/conversation-fold.worker.client.ts',
     },

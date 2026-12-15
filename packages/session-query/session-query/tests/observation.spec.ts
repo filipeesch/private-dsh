@@ -50,6 +50,7 @@ interface StoredEntry {
   header: SessionHeader
   events: SessionEvent[]
   revision: string
+  sizeBytes?: number
 }
 
 interface StubCounters {
@@ -94,6 +95,7 @@ function stubPersistence(
     return Promise.resolve({
       header: structuredClone(entry.header),
       revision: brandString<SessionPersistenceRevision>(entry.revision),
+      ...entry.sizeBytes === undefined ? {} : { sizeBytes: entry.sizeBytes },
     })
   }
   const open = (id: SessionIdType, access: SessionAccess): Promise<SessionHandle> => {
@@ -234,7 +236,7 @@ describe('SessionObservationReader cold path', () => {
     expect(observed.revision).toBe(brandString<SessionPersistenceRevision>('r1'))
     expect(observed.events.map(event => event.type)).toEqual(['turn/start', 'user/message', 'turn/end'])
     expect(observed.events[0]).toBe(restoredSource?.[0])
-    expect(Object.isFrozen(restoredSource?.[0]?.data)).toBe(false)
+    expect(Object.isFrozen(restoredSource?.[0]?.data)).toBe(true)
     expect(observed.cursor).toBe(2)
     // No projection registry is mounted, so the observation carries none.
     expect(observed.projections).toBeUndefined()
@@ -459,6 +461,92 @@ describe('SessionObservationReader cold path', () => {
     expect(counters.read).toBe(3)
     await readOnce(b.id)
     expect(counters.read).toBe(4)
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps a replaced revision as the most recently used entry', async () => {
+    const ctx = await readerContext()
+    const a = header('lru-replace-a')
+    const b = header('lru-replace-b')
+    const c = header('lru-replace-c')
+    const store = new Map([
+      [a.id, { header: a, events: [messageEvent(0, 'a')], revision: 'ra1' }],
+      [b.id, { header: b, events: [messageEvent(0, 'b')], revision: 'rb' }],
+      [c.id, { header: c, events: [messageEvent(0, 'c')], revision: 'rc' }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    const reader = new SessionObservationReader(ctx, 2)
+    const readOnce = async (id: SessionIdType): Promise<void> => {
+      using observed = await reader.read(id, { projectionMode: 'none' })
+      void observed
+    }
+
+    await readOnce(a.id)
+    await readOnce(b.id)
+    store.set(a.id, { header: a, events: [messageEvent(0, 'a2')], revision: 'ra2' })
+    await readOnce(a.id) // stale revision replaced: A is now the most recently used
+    expect(counters.read).toBe(3)
+    await readOnce(c.id) // evicts B, the least recently used, and keeps the fresh A
+    expect(counters.read).toBe(4)
+    await readOnce(a.id)
+    expect(counters.read, 'the replaced entry stays cached').toBe(4)
+    await readOnce(b.id)
+    expect(counters.read, 'B was the eviction victim').toBe(5)
+    await ctx.fiber.dispose()
+  })
+
+  it('evicts least-recently-used unpinned entries once estimated bytes exceed the byte bound', async () => {
+    const ctx = await readerContext()
+    const a = header('bytes-a')
+    const b = header('bytes-b')
+    const c = header('bytes-c')
+    const store = new Map<SessionIdType, StoredEntry>([
+      [a.id, { header: a, events: interruptedLog('a'), revision: 'ra', sizeBytes: 500 }],
+      [b.id, { header: b, events: interruptedLog('b'), revision: 'rb', sizeBytes: 500 }],
+      [c.id, { header: c, events: interruptedLog('c'), revision: 'rc', sizeBytes: 500 }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    // Each 500-byte artifact estimates 2000 decoded bytes; 5000 fits two entries.
+    const reader = new SessionObservationReader(ctx, 10, 5_000)
+    const readOnce = async (id: SessionIdType): Promise<void> => {
+      using observed = await reader.read(id, { projectionMode: 'none' })
+      void observed
+    }
+    await readOnce(a.id)
+    await readOnce(b.id)
+    await readOnce(a.id) // cache hit; A becomes most recently used
+    expect(counters.read).toBe(2)
+    await readOnce(c.id) // evicts unpinned B, keeping A and C within 5000 bytes
+    expect(counters.read).toBe(3)
+    await readOnce(a.id)
+    expect(counters.read).toBe(3)
+    await readOnce(b.id)
+    expect(counters.read).toBe(4)
+    await ctx.fiber.dispose()
+  })
+
+  it('keeps an entry larger than the byte bound readable while pinned and evicts it after release', async () => {
+    const ctx = await readerContext()
+    const big = header('bytes-pinned')
+    const store = new Map<SessionIdType, StoredEntry>([
+      [big.id, { header: big, events: interruptedLog('big'), revision: 'rbig', sizeBytes: 10_000 }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    // Estimated 40000 decoded bytes exceed bound 1000; the lease must stay readable.
+    const reader = new SessionObservationReader(ctx, 10, 1_000)
+    const pinned = await reader.read(big.id, { projectionMode: 'none' })
+    const hit = await reader.read(big.id, { projectionMode: 'none' })
+    expect(counters.read).toBe(1)
+    expect(hit.events).toBe(pinned.events)
+    hit[Symbol.dispose]()
+    pinned[Symbol.dispose]()
+    // Releasing the last lease evicts the over-bound entry from the cache.
+    const again = await reader.read(big.id, { projectionMode: 'none' })
+    expect(counters.read).toBe(2)
+    again[Symbol.dispose]()
     await ctx.fiber.dispose()
   })
 

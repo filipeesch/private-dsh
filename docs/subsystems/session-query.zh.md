@@ -29,7 +29,7 @@ interface SessionRecord {
 }
 ```
 
-`SessionLogSnapshot` 是供恢复预检使用的完整原始日志：它脱离运行时，并经过回放验证。`SessionSurfaceSnapshot` 表示一次精确读取的 surface 观测结果，而不是持续保留的订阅。
+`SessionLogSnapshot` 是供恢复预检使用的完整原始日志，并经过回放验证：持久化事件被冻结并共享，header 与实时事件保持脱离存储。`SessionSurfaceSnapshot` 表示一次精确读取的 surface 观测结果，而不是持续保留的订阅。
 
 ```ts type-equiv
 /** One validated detached observation of a logical session's complete raw log. */
@@ -38,8 +38,8 @@ interface SessionLogSnapshot {
   session: SessionHeader
   /** Exact number of fork-inherited events in the observed log. */
   inheritedEventCount: SessionLogOffset
-  /** Cloned contiguous raw events after in-memory interrupted-turn balancing and replay validation. */
-  events: SessionEvent[]
+  /** Frozen shared persisted events or detached live events after in-memory interrupted-turn balancing and replay validation. */
+  events: readonly SessionEvent[]
 }
 ```
 

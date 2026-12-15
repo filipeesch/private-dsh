@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "grupo de workers",
+    "description": "Ejecute el trabajo intensivo de CPU de un plugin en hilos worker acotados."
+  }
+}

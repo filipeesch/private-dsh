@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "santé de la boucle d'événements",
+    "description": "Mesurez le délai de la boucle d'événements et la mémoire pour révéler les blocages du thread principal."
+  }
+}

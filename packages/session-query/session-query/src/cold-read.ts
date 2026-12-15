@@ -1,6 +1,7 @@
 /** One-shot cold session read through the handle-based persistence seam. */
 
 import { interruptedTurnClosers } from '@deepseek-ai/dsh-session'
+import { deepFreeze } from '@deepseek-ai/dsh-util-values'
 import type { SessionEvent, SessionHeader, SessionId, SessionLogOffset, SessionSeedEventState } from '@deepseek-ai/dsh-session'
 import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import type { SessionHandleReadResult } from '@deepseek-ai/dsh-session-persistence'
@@ -13,8 +14,8 @@ export interface ColdSessionLog {
   readonly header: SessionHeader
   /** Exact fork-inherited event count paired with {@link header}. */
   readonly inheritedEventCount: SessionLogOffset
-  /** Stored events plus deterministic in-memory closers for an interrupted final turn; nothing is written back. */
-  readonly events: SessionEvent[]
+  /** Frozen stored events plus deterministic closers for an interrupted final turn; nothing is written back. */
+  readonly events: readonly SessionEvent[]
 }
 
 /**
@@ -48,10 +49,18 @@ export async function readColdSessionLog(
   }
   await handle.close()
   const { events } = read
+  const closers = interruptedTurnClosers(events)
+  const combined = [...events, ...closers]
+  if (read.eventState === 'shared-frozen') {
+    for (const closer of closers) deepFreeze(closer)
+  } else {
+    for (const event of combined) deepFreeze(event)
+  }
+  Object.freeze(combined)
   return {
     eventState: read.eventState,
     header: handle.header,
     inheritedEventCount: handle.inheritedEventCount,
-    events: [...events, ...interruptedTurnClosers(events)],
+    events: combined,
   }
 }

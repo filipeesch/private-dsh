@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "worker-pool",
+    "description": "Run a plugin's CPU-bound work on bounded worker threads."
+  }
+}

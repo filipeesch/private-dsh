@@ -26,6 +26,7 @@ import SessionQueryEngine, {
 } from '@deepseek-ai/dsh-session-query'
 import type { SessionTitleProviderId } from '@deepseek-ai/dsh-session-title/types'
 import { SessionTitleService } from '@deepseek-ai/dsh-session-title'
+import { readColdSessionLog } from '../src/cold-read.ts'
 import { TestSessionQueryEngine } from './test-service.ts'
 
 declare module '@deepseek-ai/dsh-llm' {
@@ -496,9 +497,36 @@ describe('session-query exact reads', () => {
       inheritedEventCount: SessionLogOffset(0),
       events: validEvents,
     })
-    Object.assign(snapshot.events[0]!, { time: 999 })
+    expect(Object.isFrozen(snapshot.events)).toBe(true)
+    expect(Object.isFrozen(snapshot.events[0])).toBe(true)
+    expect(() => Object.assign(snapshot.events[0]!, { time: 999 })).toThrow()
     expect(TestPersistence.entries.get(valid.id)?.events[0]?.time).toBe(10)
     await expect(ctx.sessionQuery.readSession(corrupt.id)).rejects.toThrow('seed event at index 0 has seq 1')
+  })
+
+  it('freezes synthetic closers for a shared-frozen interrupted stored log', async () => {
+    const meta = header('shared-frozen-closers')
+    const stored = Object.freeze({
+      type: 'turn/start',
+      seq: SessionSeq(0),
+      time: 1,
+      data: Object.freeze({ turn: 1 }),
+    })
+    const persistence = {
+      open: () => Promise.resolve({
+        id: meta.id,
+        header: meta,
+        inheritedEventCount: SessionLogOffset(0),
+        access: 'read',
+        read: () => Promise.resolve({ eventState: 'shared-frozen', events: [stored] }),
+        close: () => Promise.resolve(),
+      }),
+    } as never
+    const log = await readColdSessionLog(persistence, meta.id)
+    expect(log.events.length).toBeGreaterThan(1)
+    expect(log.events.at(-1)).not.toBe(stored)
+    expect(Object.isFrozen(log.events.at(-1)?.data)).toBe(true)
+    expect(Object.isFrozen(log.events)).toBe(true)
   })
 
   it('prefers a live owner that attaches while its persisted prefix is inspected', async () => {
@@ -1283,6 +1311,8 @@ describe('session-query exact reads', () => {
       { persistedReadConcurrency: Number.MAX_SAFE_INTEGER + 1 },
       { preparedSessionCacheSize: 0 },
       { preparedSessionCacheSize: Number.MAX_SAFE_INTEGER + 1 },
+      { preparedSessionCacheBytes: 0 },
+      { preparedSessionCacheBytes: Number.MAX_SAFE_INTEGER + 1 },
     ]) {
       const invalid = new Context()
       await invalid.plugin(SessionStore)

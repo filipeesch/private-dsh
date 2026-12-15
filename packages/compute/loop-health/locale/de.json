@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Event-Loop-Überwachung",
+    "description": "Messen Sie Event-Loop-Verzögerung und Speicher, um Blockaden des Hauptthreads sichtbar zu machen."
+  }
+}

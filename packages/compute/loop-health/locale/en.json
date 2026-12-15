@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "loop-health",
+    "description": "Measure event-loop delay and memory to expose main-thread stalls."
+  }
+}

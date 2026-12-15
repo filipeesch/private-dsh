@@ -39,6 +39,7 @@ import type {
 } from './types.ts'
 import {
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES,
   SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
   SESSION_QUERY_READ_WINDOW_MAX,
   SessionQueryError,
@@ -64,7 +65,9 @@ export { SessionSearchCursor } from './cursor.ts'
 export type { Config, SessionQueryErrorCode } from './config.ts'
 export {
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES,
   SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+  SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR,
   SESSION_QUERY_READ_WINDOW_MAX,
   SessionQueryError,
 } from './config.ts'
@@ -127,8 +130,16 @@ export abstract class SessionQueryEngine extends Service {
         'SESSION_QUERY_INVALID_CONFIG',
       )
     }
+    const preparedSessionCacheBytes = config.preparedSessionCacheBytes
+      ?? SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES
+    if (!Number.isSafeInteger(preparedSessionCacheBytes) || preparedSessionCacheBytes < 1) {
+      throw new SessionQueryError(
+        'session-query: preparedSessionCacheBytes must be a positive safe integer',
+        'SESSION_QUERY_INVALID_CONFIG',
+      )
+    }
     this._corpus = new SessionCorpus(ctx, persistedReadConcurrency)
-    this._observations = new SessionObservationReader(ctx, preparedSessionCacheSize)
+    this._observations = new SessionObservationReader(ctx, preparedSessionCacheSize, preparedSessionCacheBytes)
   }
 
   /**
@@ -195,17 +206,18 @@ export abstract class SessionQueryEngine extends Service {
    */
   async readSession(sessionId: SessionId): Promise<SessionLogSnapshot> {
     const loaded = await this._corpus.load(sessionId)
-    Session.create(
+    Session.fromRestore(
       sessionId,
       loaded.events,
       loaded.header,
       loaded.inheritedEventCount,
+      'shared-frozen',
       currentSessionMessageProjections,
     )
     return {
       session: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
-      events: loaded.events.map(snapshotSessionEvent),
+      events: loaded.events,
     }
   }
 

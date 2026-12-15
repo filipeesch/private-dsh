@@ -1,0 +1,46 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/compute/worker-pool/README.md
+/:
+  en: 13d025e55b0c1beb
+  zh: 2a5e24792c4cb247
+/deepseek-ai-dsh-worker-pool:
+  en: 86f2fb4999c2c6ed
+  zh: f9585d0389df88c1
+/deepseek-ai-dsh-worker-pool/summary:
+  en: c7386f3966fb0775
+  zh: 3d3b934f346f51b1
+/deepseek-ai-dsh-worker-pool/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: ab42975cd55c9073
+/deepseek-ai-dsh-worker-pool/use-this-package:
+  en: f623713b5e59f779
+  zh: b5b3879fbd2d513d
+/deepseek-ai-dsh-worker-pool/use-this-package/configuration:
+  en: 00545f55d3563de2
+  zh: 0c2fc3ec3d339b69
+/deepseek-ai-dsh-worker-pool/understand-the-implementation:
+  en: 42b15ac6321706aa
+  zh: c5500056b41ce570
+/deepseek-ai-dsh-worker-pool/understand-the-implementation/dispatch-and-backpressure:
+  en: a42139c66219ea63
+  zh: 08fc89f0747af5c2
+/deepseek-ai-dsh-worker-pool/understand-the-implementation/ownership-and-ordering:
+  en: 58ce7f178cbb15fd
+  zh: 6ead53c88de0d533
+/deepseek-ai-dsh-worker-pool/further-exploration:
+  en: bbf2cbeb6cc09a62
+  zh: 90e32ac7b196817f
+/deepseek-ai-dsh-worker-pool/model-experience:
+  en: d393a4808aacb03e
+  zh: a6c3e911b38a3de7
+/deepseek-ai-dsh-worker-pool/model-experience/kv-cache-effect:
+  en: 8a40d39bc49b401e
+  zh: 79102f652532c211
+/deepseek-ai-dsh-worker-pool/known-limitations-and-deferred-work:
+  en: f1d36796bba52a6e
+  zh: 4de8bed3d1efec40
+/deepseek-ai-dsh-worker-pool/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 3bb0c20c93f16f98

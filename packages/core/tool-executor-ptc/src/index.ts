@@ -20,6 +20,14 @@ export class PtcExecutor implements ToolExecutor {
   private readonly config: Config
   private ptcTransport: ToolDefinition | undefined
   private readonly calls: PtcCalls
+  private sdkCache: { key: string; text: string } | undefined
+  private readonly toolDefinitionKeys = new WeakMap<ToolDefinition, {
+    id: number
+    parameters: unknown
+    output: unknown
+    description: unknown
+  }>()
+  private nextToolDefinitionKey = 1
 
   constructor(private readonly ctx: Context, config: Partial<Config> = {}, private readonly maxParallel: () => number = () => 10) {
     this.config = Config(config)
@@ -43,10 +51,33 @@ export class PtcExecutor implements ToolExecutor {
 
   private renderSdk(tools: readonly ToolDefinition[]): string {
     const runtime = requirePtcRuntime(this.ctx)
-    return renderToolsSdk(tools.map(definition => ({
+    const key = `${this.ctx.tools.version}:${runtime.programFormat}:${tools.map(definition => this.toolDefinitionKey(definition)).join(',')}`
+    if (this.sdkCache?.key === key) return this.sdkCache.text
+    const text = renderToolsSdk(tools.map(definition => ({
       ...projectToolSchema(definition, false),
       output: definition.output.schema,
     })), runtime.programFormat)
+    this.sdkCache = { key, text }
+    return text
+  }
+
+  /** Stable identity for one visible definition and its schema-bearing fields. */
+  private toolDefinitionKey(definition: ToolDefinition): number {
+    const existing = this.toolDefinitionKeys.get(definition)
+    if (existing !== undefined
+      && existing.parameters === definition.parameters
+      && existing.output === definition.output.schema
+      && existing.description === definition.description) {
+      return existing.id
+    }
+    const id = this.nextToolDefinitionKey++
+    this.toolDefinitionKeys.set(definition, {
+      id,
+      parameters: definition.parameters,
+      output: definition.output.schema,
+      description: definition.description,
+    })
+    return id
   }
 
   execute(input: ToolBatchInput): Promise<ToolBatchResult> {

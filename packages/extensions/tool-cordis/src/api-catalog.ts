@@ -2145,6 +2145,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     ],
   },
   {
+    key: 'loopHealth',
+    summary: 'Measure event-loop delay, memory, and major-GC time in rotating windows.',
+    description: 'Measure event-loop delay, memory, and major-GC time in rotating windows.\n\nOne warning is written to the local log for each closed window whose p99 exceeds `warnP99Ms`. Disposing this service stops sampling, clears the timer, and releases the histogram and GC observer. A platform whose `node:perf_hooks` lacks `monitorEventLoopDelay`, such as the browser preview Worker, leaves the service inactive: it logs one info line and `snapshot()` returns `undefined`.',
+    methods: [
+      {
+        signature: 'snapshot(): LoopHealthSnapshot | undefined',
+        description: 'Read the current open window and every retained closed window.',
+        parameters: [],
+        returns: 'the sliding view, or undefined after disposal when no window is active.',
+      },
+    ],
+  },
+  {
     key: 'lsp',
     summary: 'The LSP capability seam (`ctx.lsp`).',
     description: 'The LSP capability seam (`ctx.lsp`). Owns provider registration/selection and normalized query execution; exposes exactly the four operations and no protocol escape hatch.',
@@ -4547,6 +4560,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         description: 'Render one index.html body for one Peer: the structured injection table first, then the raw `tapIndex` transforms over the result.',
         parameters: [{ name: 'html', description: 'the raw index.html body.' }, { name: 'peer', description: 'the Peer the page speaks for.' }],
         returns: 'the transformed body.',
+      },
+    ],
+  },
+  {
+    key: 'workerPool',
+    summary: 'Coded worker-pool service registering `ctx.workerPool`.',
+    description: 'Coded worker-pool service registering `ctx.workerPool`.',
+    methods: [
+      {
+        signature: 'pool(options: WorkerPoolOptions): WorkerPool',
+        description: 'Create a named pool owned by the calling context.',
+        parameters: [{ name: 'options', description: 'worker module, size, queue, timeouts, and resource limits.' }],
+        returns: 'the named pool handle; its workers stop when the calling context disposes.',
       },
     ],
   },
@@ -7348,6 +7374,14 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export type LocalizedText = string | {\n    readonly en: string;\n    readonly [locale: string]: string;\n};',
   },
   {
+    name: 'LoopHealthSnapshot',
+    declaration: 'export interface LoopHealthSnapshot {\n    readonly current: LoopHealthWindow;\n    readonly windows: readonly LoopHealthWindow[];\n}',
+  },
+  {
+    name: 'LoopHealthWindow',
+    declaration: 'export interface LoopHealthWindow {\n    readonly startedAt: number;\n    readonly endedAt: number | undefined;\n    readonly count: number;\n    readonly minMs: number;\n    readonly meanMs: number;\n    readonly p50Ms: number;\n    readonly p90Ms: number;\n    readonly p99Ms: number;\n    readonly maxMs: number;\n    readonly heapUsedBytes: number;\n    readonly rssBytes: number;\n    readonly majorGcMs: number;\n}',
+  },
+  {
     name: 'LspHover',
     declaration: 'export interface LspHover {\n    readonly contents: string;\n    readonly range?: LspRange;\n}',
   },
@@ -8873,7 +8907,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'SessionLogSnapshot',
-    declaration: 'export interface SessionLogSnapshot {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    events: SessionEvent[];\n}',
+    declaration: 'export interface SessionLogSnapshot {\n    session: SessionHeader;\n    inheritedEventCount: SessionLogOffset;\n    events: readonly SessionEvent[];\n}',
   },
   {
     name: 'SessionMessage',
@@ -10057,7 +10091,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'ToolsService',
-    declaration: 'export class ToolsService extends Service {\n    static inject;\n    static Config;\n    constructor(ctx: Context);\n    register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    executable(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    async resolve(context: ToolActivationContext): Promise<ResolvedToolSet>;\n    definitions(scope?: ScopeKey, toolSet?: ResolvedToolSet): readonly ToolDefinition[];\n    schemas(scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolSchema[];\n    setExecutor(executor: ToolExecutor): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
+    declaration: 'export class ToolsService extends Service {\n    static inject;\n    static Config;\n    get version(): number;\n    constructor(ctx: Context);\n    register(definition: ToolDefinition, options: ToolRegistrationOptions = {}): () => void;\n    restrict(filter: ToolRestriction): () => void;\n    get(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    executable(name: string, scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolDefinition | undefined;\n    async resolve(context: ToolActivationContext): Promise<ResolvedToolSet>;\n    definitions(scope?: ScopeKey, toolSet?: ResolvedToolSet): readonly ToolDefinition[];\n    schemas(scope?: ScopeKey, toolSet?: ResolvedToolSet): ToolSchema[];\n    setExecutor(executor: ToolExecutor): () => void;\n    async execute(input: ToolBatchInput): Promise<ToolBatchResult>;\n    guard(guard: ToolGuard): () => void;\n    checkGuards(exec: ToolExecution): ToolGuardDenial | undefined;\n}',
   },
   {
     name: 'ToolUpdate',
@@ -10470,6 +10504,30 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   {
     name: 'WeeklyScheduleRecord',
     declaration: 'export interface WeeklyScheduleRecord {\n    readonly id: ScheduleId;\n    readonly kind: \'weekly\';\n    readonly title: string;\n    readonly prompt: string;\n    readonly time: string;\n    readonly timeZone: string;\n    readonly weekdays: number[];\n    readonly scheduledAt: string;\n}',
+  },
+  {
+    name: 'WorkerPool',
+    declaration: 'export interface WorkerPool {\n    readonly name: string;\n    readonly size: number;\n    readonly stats: WorkerPoolStats;\n    run<Output = unknown>(handler: string, input: unknown, options?: WorkerRunOptions): Promise<Output>;\n    stream<Item = unknown>(handler: string, input: unknown, options?: WorkerStreamOptions): AsyncIterable<readonly Item[]>;\n    dispose(): Promise<void>;\n}',
+  },
+  {
+    name: 'WorkerPoolOptions',
+    declaration: 'export interface WorkerPoolOptions {\n    readonly name: string;\n    readonly entry: string | URL;\n    readonly size?: number;\n    readonly maxQueue?: number;\n    readonly idleTimeoutMs?: number;\n    readonly taskTimeoutMs?: number;\n    readonly resourceLimits?: WorkerResourceLimits;\n}',
+  },
+  {
+    name: 'WorkerPoolStats',
+    declaration: 'export interface WorkerPoolStats {\n    readonly workers: number;\n    readonly busy: number;\n    readonly queued: number;\n    readonly running: number;\n}',
+  },
+  {
+    name: 'WorkerResourceLimits',
+    declaration: 'export interface WorkerResourceLimits {\n    readonly maxOldGenerationSizeMb?: number;\n    readonly maxYoungGenerationSizeMb?: number;\n    readonly codeRangeSizeMb?: number;\n    readonly stackSizeMb?: number;\n}',
+  },
+  {
+    name: 'WorkerRunOptions',
+    declaration: 'export interface WorkerRunOptions {\n    readonly signal?: AbortSignal;\n    readonly transfer?: readonly NodeTransferable[];\n    readonly timeoutMs?: number;\n    readonly key?: string;\n}',
+  },
+  {
+    name: 'WorkerStreamOptions',
+    declaration: 'export interface WorkerStreamOptions {\n    readonly signal?: AbortSignal;\n    readonly batchSize?: number;\n    readonly timeoutMs?: number;\n    readonly key?: string;\n}',
   },
   {
     name: 'WorkflowAgentEndInfo',

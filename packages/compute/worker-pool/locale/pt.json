@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "pool de workers",
+    "description": "Execute o trabalho intensivo de CPU de um plugin em threads worker limitadas."
+  }
+}

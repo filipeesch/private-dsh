@@ -562,6 +562,8 @@
     { "path": "./packages/jobs/jobs" },
     { "path": "./packages/jobs/jobs-local" },
     { "path": "./packages/jobs/tool-jobs" },
+    { "path": "./packages/compute/worker-pool" },
+    { "path": "./packages/compute/loop-health" },
     { "path": "./packages/team/agent-team" },
     { "path": "./packages/experimental/inspector-profile" },
     { "path": "./packages/experimental/liveshare-protocol/tsconfig.host.json" },

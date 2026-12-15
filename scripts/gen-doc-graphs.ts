@@ -108,6 +108,21 @@ const GROUP_ORDER = [
 
 const SERVICE_ROLES: ServiceRole[] = [
   {
+    key: 'workerPool',
+    pkg: 'worker-pool',
+    title: 'Plugin worker-thread pools',
+    mode: 'service',
+    consumers: ['session-persistence-jsonl'],
+    note: 'Runs a plugin\'s CPU-bound handlers on bounded worker threads with cancellation, limits, ordering, and streamed batches; the session log reader is its first Consumer.',
+  },
+  {
+    key: 'loopHealth',
+    pkg: 'loop-health',
+    title: 'Event-loop health monitor',
+    mode: 'service',
+    note: 'Measures event-loop delay, memory, and major-GC time in rotating windows and warns once per slow window in the local log.',
+  },
+  {
     key: 'actionCards',
     pkg: 'action-cards',
     title: 'Optional action cards',

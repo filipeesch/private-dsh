@@ -103,10 +103,19 @@ export class ToolsService extends Service {
     maxParallelSubCalls: z.never().description('Moved to the PTC tool executor configuration.'),
   })
 
-  private readonly layers = new ScopedLayers(scope => new ToolLayer(scope), () => { this.ctx.emit('tools/change') })
+  private _version = 0
+  private readonly layers = new ScopedLayers(scope => new ToolLayer(scope), () => {
+    this._version += 1
+    this.ctx.emit('tools/change')
+  })
   private readonly scoped = new WeakMap<ScopeKey, Registration>()
   private root: Registration | undefined
   private readonly guards = new ScopedLayers(() => new GuardLayer(), () => {})
+
+  /** Monotonic registry version; increments on every registration, restriction, or executor change. */
+  get version(): number {
+    return this._version
+  }
 
   constructor(ctx: Context) {
     super(ctx, 'tools')
@@ -342,9 +351,11 @@ export class ToolsService extends Service {
       }
       if (scope === undefined) this.root = record
       else this.scoped.set(scope, record)
+      this._version += 1
       yield () => {
         // Keep an unavailable selection so a program cannot fall through to a different executor.
         record.executor = undefined
+        this._version += 1
       }
     }.bind(this), 'tools.setExecutor()')
   }

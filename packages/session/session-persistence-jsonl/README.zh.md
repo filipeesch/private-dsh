@@ -47,8 +47,11 @@ kind: "package-reference"
 | `root` | 必填 | 所有会话文件的根目录 |
 | `compression` | `'zstd'` | 物理编码：`'zstd'` 带校验和帧，或 `'none'` 换行分隔 UTF-8 文本 |
 | `listConcurrency` | `3` | 同时进行的目录、header 与 stat 读取上限，由该后端所有并发的列举共用 |
+| `readSliceBudgetMs` | `8` | 冷读取在让出事件循环前允许的最长同步工作时间 |
+| `workerReadThresholdBytes` | `4194304` | 当前代际 Zstandard 日志超过该压缩大小阈值后在 worker 线程中解码与解析 |
+| `workerBatchEvents` | `500` | 每次 worker 批次传输的已解析事件行数上限 |
 
-实时事件的写入批处理不是配置：批处理窗口是该 seam 在每个写句柄内部的调度策略。
+实时事件的写入批处理不是配置：批处理窗口是该 seam 在每个写句柄内部的调度策略。冷读取会把解码、校验、采纳与冻结切片到 `readSliceBudgetMs`；当挂载了可选的 `ctx.workerPool` 且当前 Zstandard 产物达到 `workerReadThresholdBytes` 时，池中的 worker 解码帧并按 `workerBatchEvents` 批解析事件行，主线程保留共享的扫描器、校验与撕裂帧恢复。worker 启动失败会记录本地警告并回退到切片路径；首批之后的失败会让读取失败，不返回部分日志。
 
 生成的[配置目录](../../../docs/config-catalog.zh.md#deepseek-aidsh-session-persistence-jsonl)是每个受支持字段及其 JSDoc 的穷尽式真源。
 
