@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "worker 线程池",
+    "description": "在有界 worker 线程上运行插件的 CPU 密集型工作。"
+  }
+}

@@ -15,8 +15,8 @@ export interface LogicalSession {
   header: SessionHeader
   /** Exact fork-inherited event count paired with {@link header}. */
   inheritedEventCount: SessionLogOffset
-  /** Cloned raw event log. */
-  events: SessionEvent[]
+  /** Detached live events or frozen shared persisted events. */
+  events: readonly SessionEvent[]
 }
 
 /** Borrowed source visible only during one synchronous batch projection. */
@@ -117,10 +117,10 @@ export class SessionCorpus {
       return snapshot
     }
     assertSessionHeadersCompatible(loaded.header, listed.header)
-    const snapshot = {
+    const snapshot: LogicalSession = {
       header: structuredClone(loaded.header),
       inheritedEventCount: loaded.inheritedEventCount,
-      events: loaded.events.map(event => structuredClone(event)),
+      events: loaded.events,
     }
     signal?.throwIfAborted()
     return snapshot

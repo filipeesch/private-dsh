@@ -537,6 +537,57 @@ describe('mode-aware wire contribution', () => {
     expect(text(first)).toBe(text(second))
   })
 
+  it('caches the rendered SDK per registry version and reuses it across six agent assemblies', async () => {
+    const { ctx, systemPrompt } = await setup({ mode: 'ptc' })
+    let descriptionReads = 0
+    const counted = {
+      name: 'counted',
+      get description() {
+        descriptionReads += 1
+        return 'Counted tool.'
+      },
+      parameters: { type: 'object' },
+      output: { schema: { type: 'string' }, render: (_args: unknown, value: string) => [{ type: 'text' as const, text: value }] },
+      execute: () => Promise.resolve('ok'),
+    }
+    ctx.tools.register(counted as never)
+    const version = ctx.tools.version
+    expect(version).toBeGreaterThan(0)
+    const sdkText = (assembly: Awaited<ReturnType<typeof systemPrompt.assemble>>) =>
+      assembly.sections.find(section => section.name === 'tools:sdk')?.text
+    const first = await systemPrompt.assemble()
+    const readsAfterRender = descriptionReads
+    expect(readsAfterRender).toBeGreaterThan(0)
+    for (let index = 0; index < 6; index += 1) {
+      const next = await systemPrompt.assemble({ who: 'agent-' + String(index) } as never)
+      expect(sdkText(next)).toBe(sdkText(first))
+    }
+    // Cache hits read only the identity key; the renderer traverses the schema once.
+    expect(descriptionReads).toBe(readsAfterRender + 6)
+
+    registerEcho(ctx, 'added-later')
+    expect(ctx.tools.version).toBeGreaterThan(version)
+    const changed = await systemPrompt.assemble()
+    expect(sdkText(changed)).toContain('added-later')
+    expect(sdkText(changed)).not.toBe(sdkText(first))
+
+    const fresh = await setup({ mode: 'ptc' })
+    fresh.ctx.tools.register(counted as never)
+    registerEcho(fresh.ctx, 'added-later')
+    const recomputed = await fresh.systemPrompt.assemble()
+    expect(sdkText(changed)).toBe(sdkText(recomputed))
+
+    const versionBeforeDispose = ctx.tools.version
+    ctx.tools.register(defineTool({
+      name: 'disposable',
+      description: 'Disposable tool.',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
+      execute: () => Promise.resolve('ok'),
+    }))()
+    expect(ctx.tools.version).toBe(versionBeforeDispose + 2)
+  })
+
   it('rejects every assembly when a non-native mode has no PTC runtime', async () => {
     const { systemPrompt } = await setup({ mode: 'ptc', runtime: false })
     await expect(systemPrompt.assemble()).rejects.toThrow(/requires a PTC runtime/)

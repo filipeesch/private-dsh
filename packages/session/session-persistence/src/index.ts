@@ -36,8 +36,10 @@ export {
 } from './errors.ts'
 export type { SessionLocation } from './errors.ts'
 export {
+  adoptStoredEvent,
   assertContiguous,
   assertStoredId,
+  assertSupportedStoredEventTypes,
   assertVersion,
   materializeAppendBatch,
   materializeCreateHeader,

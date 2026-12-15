@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for compute.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/subsystems/compute.md
+/compute:
+  en: e36bd0c3787daa4c
+  zh: e5d0eeae3100a3f5
+/compute/worker-pool:
+  en: 0bcc7386837b6c2b
+  zh: cb10ec11b28851be
+/compute/loop-health:
+  en: 5b26047d210d4fb0
+  zh: 6ba74e4b5f007363
+/compute/package-map:
+  en: b8784e93f2e054a6
+  zh: 2c549de2f6c31c2c

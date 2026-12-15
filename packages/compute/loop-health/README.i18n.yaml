@@ -1,0 +1,37 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write packages/compute/loop-health/README.md
+/:
+  en: e6818c58c8cfc3d8
+  zh: 280e9e82d0e97614
+/deepseek-ai-dsh-loop-health:
+  en: 05eafbe5d160d38a
+  zh: e7bed50a4f27406b
+/deepseek-ai-dsh-loop-health/summary:
+  en: ab9f1754ebc6c01d
+  zh: 94a30b88596c5c32
+/deepseek-ai-dsh-loop-health/table-of-contents:
+  en: d152484eb41ac6b4
+  zh: ab42975cd55c9073
+/deepseek-ai-dsh-loop-health/use-this-package:
+  en: c354d58ddddcb91e
+  zh: 88addf71da4873ca
+/deepseek-ai-dsh-loop-health/understand-the-implementation:
+  en: ca951045466fb1e3
+  zh: fc71ea3927e2f73e
+/deepseek-ai-dsh-loop-health/further-exploration:
+  en: a9007e7fbc63a531
+  zh: 2073ab765d7692eb
+/deepseek-ai-dsh-loop-health/model-experience:
+  en: fed6ef4c2685f8c5
+  zh: 26e9a4348b574a88
+/deepseek-ai-dsh-loop-health/model-experience/kv-cache-effect:
+  en: 82c96c1df8f438a5
+  zh: 04fa71420b41a254
+/deepseek-ai-dsh-loop-health/known-limitations-and-deferred-work:
+  en: 010c831e61fc3e19
+  zh: 5e9e57463320ddb5
+/deepseek-ai-dsh-loop-health/known-limitations-and-deferred-work/dev-note:
+  en: e67f633dc6fe7773
+  zh: 3bb0c20c93f16f98

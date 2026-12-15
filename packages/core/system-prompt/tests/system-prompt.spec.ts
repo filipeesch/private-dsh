@@ -616,6 +616,56 @@ describe('SystemPrompt', () => {
     expect((await ctx.systemPrompt.assemble()).tools).toHaveLength(0)
   })
 
+  it('keeps reused section text byte-identical to a fresh full assembly and recomputes on section changes', async () => {
+    const build = async (): Promise<Context> => {
+      const ctx = new Context()
+      await ctx.plugin(SystemPrompt, { personaPrefix: 'Prefix {{model}}.' })
+      ctx.systemPrompt.variable('model', () => 'model-a')
+      ctx.systemPrompt.section({ name: 'dynamic', order: 20, text: () => 'dynamic text' })
+      return ctx
+    }
+    const cached = await build()
+    const fresh = await build()
+    try {
+      const first = renderPrompt(await cached.systemPrompt.assemble())
+      const second = renderPrompt(await cached.systemPrompt.assemble())
+      const recomputed = renderPrompt(await fresh.systemPrompt.assemble())
+      expect(second).toBe(first)
+      expect(second).toBe(recomputed)
+
+      cached.systemPrompt.section({ name: 'extra', order: 30, text: 'extra text' })
+      const changed = renderPrompt(await cached.systemPrompt.assemble())
+      expect(changed).not.toBe(first)
+      expect(changed).toContain('extra text')
+    } finally {
+      await cached.fiber.dispose()
+      await fresh.fiber.dispose()
+    }
+  })
+
+  it('recomputes function section text on every assembly and on input changes', async () => {
+    const ctx = new Context()
+    try {
+      await ctx.plugin(SystemPrompt)
+      let calls = 0
+      ctx.systemPrompt.section({
+        name: 'counted',
+        order: 20,
+        text: (context: AssembleContext) => {
+          calls += 1
+          return 'count ' + String(calls) + ' ' + ((context as { who?: string }).who ?? 'nobody')
+        },
+      })
+      const first = contributed(await ctx.systemPrompt.assemble({ who: 'alice' } as AssembleContext))[0]?.text
+      const second = contributed(await ctx.systemPrompt.assemble({ who: 'bob' } as AssembleContext))[0]?.text
+      expect(first).toBe('count 1 alice')
+      expect(second).toBe('count 2 bob')
+      expect(calls).toBe(2)
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
   it('removes section when returned disposer is called directly', async () => {
     const ctx = new Context()
     await ctx.plugin(SystemPrompt)

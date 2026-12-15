@@ -2257,6 +2257,28 @@ export type Config = Readonly<Record<string, never>>
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-llm-retry -->
 
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-loop-health -->
+<a id="deepseek-aidsh-loop-health"></a>
+
+## `@deepseek-ai/dsh-loop-health`
+
+- `source`: [`packages/compute/loop-health/src/index.ts:33`](../packages/compute/loop-health/src/index.ts)
+
+```ts config-catalog
+/** Configuration for the event-loop health monitor. */
+export interface Config {
+  /** Sampling resolution in milliseconds. Positive integer; defaults to 10. */
+  resolutionMs?: number
+  /** Closed-window length in milliseconds. Positive integer; defaults to 10000. */
+  windowMs?: number
+  /** Number of closed windows retained in the sliding view. Positive integer; defaults to 6. */
+  windowCount?: number
+  /** p99 threshold in milliseconds that logs one warning per closed window. Positive finite number; defaults to 100. */
+  warnP99Ms?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-loop-health -->
+
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-lsp-stdio -->
 <a id="deepseek-aidsh-lsp-stdio"></a>
 
@@ -3011,7 +3033,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:95`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:92`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
@@ -3032,6 +3054,22 @@ export interface Config {
    * fingerprints). Defaults to 3.
    */
   listConcurrency?: number
+  /**
+   * Maximum synchronous work, in milliseconds, before a cold log read yields to
+   * the event loop. Must be a positive finite number; defaults to 8.
+   */
+  readSliceBudgetMs?: number
+  /**
+   * Compressed-size threshold, in bytes, above which a current-generation
+   * Zstandard log is decoded and parsed in a worker thread. Must be a positive
+   * safe integer; defaults to 4194304.
+   */
+  workerReadThresholdBytes?: number
+  /**
+   * Maximum number of parsed event rows transferred per worker batch. Must be
+   * a positive safe integer; defaults to 500.
+   */
+  workerBatchEvents?: number
 }
 
 /** Physical encoding selected for JSONL session artifacts. */
@@ -3071,7 +3109,7 @@ export interface Config {
 
 - `inject`: `sessions`
 - `refs`: [`SessionQueryConfig`](../packages/session-query/session-query/src/index.ts)
-- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:92`](../packages/session-query/session-query-sqlite/src/index.ts)
+- `source`: [`packages/session-query/session-query-sqlite/src/index.ts:93`](../packages/session-query/session-query-sqlite/src/index.ts)
 
 ```ts config-catalog
 /** Combined session-query configuration backed by SQLite full-text search. */
@@ -3102,6 +3140,12 @@ export interface Config extends SessionQueryConfig {
   persistedReadConcurrency?: number
   /** Maximum cold prepared-Session observations the inherited reader retains for reuse. Defaults to 5. */
   preparedSessionCacheSize?: number
+  /**
+   * Maximum estimated decoded bytes the inherited prepared-Session cache retains.
+   * A backend that reports no stored size counts as 0 bytes and is bounded only by
+   * `preparedSessionCacheSize`. Defaults to 268435456.
+   */
+  preparedSessionCacheBytes?: number
 }
 
 /** SQLite module/handle opening phase; `never` disables full-text search entirely. */
@@ -4832,6 +4876,32 @@ export interface Config {
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-webhook-github -->
+
+<!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-worker-pool -->
+<a id="deepseek-aidsh-worker-pool"></a>
+
+## `@deepseek-ai/dsh-worker-pool`
+
+- `source`: [`packages/compute/worker-pool/src/index.ts:86`](../packages/compute/worker-pool/src/index.ts)
+
+```ts config-catalog
+/** Process-wide worker-pool limits and defaults configured on the service. */
+export interface Config {
+  /** Maximum total workers reserved by every live pool. Defaults to 8. */
+  maxWorkers?: number
+  /** Default worker count for a pool that omits `size`. Defaults to 1. */
+  defaultPoolSize?: number
+  /** Default pending-call limit for a pool that omits `maxQueue`. Defaults to 32. */
+  defaultMaxQueue?: number
+  /** Default idle timeout for a pool, in milliseconds. Defaults to 30000. */
+  defaultIdleTimeoutMs?: number
+  /** Default per-call timeout, in milliseconds. Defaults to 60000. */
+  defaultTaskTimeoutMs?: number
+  /** Default old-generation heap limit per worker, in megabytes. Defaults to 256. */
+  maxOldGenerationSizeMb?: number
+}
+```
+<!-- END GENERATED config-catalog:@deepseek-ai/dsh-worker-pool -->
 
 <!-- BEGIN GENERATED config-catalog:@deepseek-ai/dsh-workflow-ptc -->
 <a id="deepseek-aidsh-workflow-ptc"></a>

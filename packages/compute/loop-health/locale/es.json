@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "salud del bucle de eventos",
+    "description": "Mida el retraso del bucle de eventos y la memoria para detectar bloqueos del hilo principal."
+  }
+}

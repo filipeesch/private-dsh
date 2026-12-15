@@ -129,6 +129,14 @@
       config:
         root: !!js dshHomePath('sessions')
 
+    # Plugin-usable worker threads for CPU-bound work and continuous local
+    # event-loop delay measurement; both keep their diagnostics in-process.
+    - id: worker-pool
+      name: '@deepseek-ai/dsh-worker-pool'
+
+    - id: loop-health
+      name: '@deepseek-ai/dsh-loop-health'
+
     # Durable image bytes live outside the append-only session log. Messages
     # keep content-addressed references that this shared backend resolves for
     # provider requests and authorized history reads.

@@ -25,4 +25,17 @@ export default defineConfig(({ env }) => env?.DSH_BUILD_FACE === 'client' ? [] :
     dts: false,
     clean: false,
   },
+  {
+    entry: ['lib/types/read-worker.js'],
+    // The worker-pool imports this entry by file URL; inline its workspace
+    // closure so a pooled worker resolves no workspace packages at runtime.
+    deps: { alwaysBundle: [/^@deepseek-ai\/(?!node-addon-system)/] },
+    outDir: 'lib',
+    format: ['esm'],
+    platform: 'node',
+    target: 'es2024',
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+  },
 ])

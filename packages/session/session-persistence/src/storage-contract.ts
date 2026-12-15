@@ -71,6 +71,26 @@ export function validateStoredEvents(
   events: SessionEvent[],
   location?: SessionLocation,
 ): SessionEvent[] {
+  assertSupportedStoredEventTypes(meta, events, location)
+  for (const [index, event] of events.entries()) events[index] = adoptStoredEvent(meta, event)
+  return events
+}
+
+/**
+ * Refuse unknown required event types and retired shapes across one decoded
+ * event array before any record is adopted. Splitting this pass from
+ * {@link adoptStoredEvent} lets a large cold read validate in bounded slices
+ * without changing which refusal wins.
+ * @param meta - the stored header the events belong to.
+ * @param events - decoded events to check in order.
+ * @param location - the backend's artifact location for refusals, when one exists.
+ * @throws {SessionFormatUnsupportedError} for unknown event types and retired shapes.
+ */
+export function assertSupportedStoredEventTypes(
+  meta: SessionHeader,
+  events: readonly SessionEvent[],
+  location?: SessionLocation,
+): void {
   for (const event of events) {
     if (!KNOWN_SESSION_EVENT_TYPES.has(event.type) && event.ignorable !== true) {
       throw unsupported(
@@ -91,8 +111,20 @@ export function validateStoredEvents(
       }
     }
   }
+}
+
+/**
+ * Adopt one decoded stored event, mapping validation failures to the seam's
+ * corruption error while preserving format refusals.
+ * @param meta - the stored header the event belongs to.
+ * @param event - one decoded event to validate and freeze where required.
+ * @returns the adopted event.
+ * @throws {SessionFormatUnsupportedError} for format refusals.
+ * @throws {SessionPersistenceCorruptionError} for records that fail validation.
+ */
+export function adoptStoredEvent(meta: SessionHeader, event: SessionEvent): SessionEvent {
   try {
-    for (const [index, event] of events.entries()) events[index] = adoptSessionEvent(event)
+    return adoptSessionEvent(event)
   } catch (error: unknown) {
     if (error instanceof SessionFormatUnsupportedError) throw error
     throw new SessionPersistenceCorruptionError(
@@ -100,7 +132,6 @@ export function validateStoredEvents(
       { cause: error },
     )
   }
-  return events
 }
 
 /**

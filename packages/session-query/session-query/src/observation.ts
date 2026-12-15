@@ -10,7 +10,12 @@ import type {
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
-import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
+import {
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES,
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+  SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR,
+  SessionQueryError,
+} from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
@@ -62,6 +67,8 @@ interface PreparedEntry {
   readonly session: Session
   /** Immutable balanced log (stored events plus in-memory interrupted-turn closers). */
   readonly events: readonly SessionEvent[]
+  /** Estimated decoded event bytes used to enforce the byte bound. */
+  readonly estimatedBytes: number
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
 }
@@ -72,20 +79,24 @@ interface PreparedEntry {
  * Cold reads are cached per session id, keyed by the persistence instance and
  * the `stat` revision observed before the log read: an unchanged revision
  * reuses the restored Session without re-reading the log. The cache is bounded
- * (least-recently-used unpinned entries are evicted past the capacity), and
- * entries pinned by active leases survive eviction and replacement — a lease's
- * cut stays valid for the lease lifetime even after a newer revision lands.
+ * by entry count and estimated retained bytes (least-recently-used unpinned
+ * entries are evicted past either bound), and entries pinned by active leases
+ * survive eviction and replacement — a lease's cut stays valid for the lease
+ * lifetime even after a newer revision lands.
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+  private cachedBytes = 0
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
    * @param cacheCapacity - maximum unpinned cold observations retained for reuse.
+   * @param cacheCapacityBytes - maximum estimated decoded bytes retained for reuse.
    */
   constructor(
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+    private readonly cacheCapacityBytes: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES,
   ) {}
 
   /**
@@ -146,7 +157,7 @@ export class SessionObservationReader {
         if (attached !== undefined) return { observation: this.live(attached, projectionMode), session: attached }
         // The handle marks persisted events as adoptable; synthetic closers
         // are owned by this read, so the combined seed needs no copy.
-        const seed = loaded.events
+        const seed = [...loaded.events]
         let session: Session
         try {
           session = this.ctx.sessions.prepare(sessionId, {
@@ -171,6 +182,9 @@ export class SessionObservationReader {
           revision: snapshot.revision,
           session,
           events: Object.freeze(seed),
+          estimatedBytes: snapshot.sizeBytes === undefined
+            ? 0
+            : snapshot.sizeBytes * SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR,
           refs: 0,
         }
         this.store(sessionId, entry)
@@ -243,27 +257,32 @@ export class SessionObservationReader {
     return cached
   }
 
-  /** Insert or replace the entry for one id, then evict past the capacity. */
+  /** Insert or replace the entry for one id, then evict past the count or byte bound. */
   private store(sessionId: SessionId, entry: PreparedEntry): void {
     // Replacing a stale revision only drops the map's reference; live leases
     // keep the old entry alive through their own references.
+    const replaced = this.cache.get(sessionId)
+    if (replaced !== undefined) this.cachedBytes -= replaced.estimatedBytes
+    // Deleting first moves the fresh entry to the most-recently-used end of the map.
     this.cache.delete(sessionId)
     this.cache.set(sessionId, entry)
+    this.cachedBytes += entry.estimatedBytes
     this.evictPastCapacity(entry)
   }
 
   /**
-   * Evict oldest unpinned entries until the cache fits its capacity again.
-   * Runs on store and whenever a lease release unpins an entry, so leases
-   * that pinned every candidate cannot leave the cache over budget for good.
+   * Evict oldest unpinned entries until the cache fits both its count and byte
+   * bounds. Runs on store and whenever a lease release unpins an entry, so
+   * leases that pinned every candidate cannot leave the cache over budget.
    * @param keep - the entry being stored, about to be leased; never evicted.
    */
   private evictPastCapacity(keep?: PreparedEntry): void {
-    if (this.cache.size <= this.cacheCapacity) return
+    if (this.cache.size <= this.cacheCapacity && this.cachedBytes <= this.cacheCapacityBytes) return
     for (const [id, candidate] of this.cache) {
       if (candidate === keep || candidate.refs > 0) continue
       this.cache.delete(id)
-      if (this.cache.size <= this.cacheCapacity) return
+      this.cachedBytes -= candidate.estimatedBytes
+      if (this.cache.size <= this.cacheCapacity && this.cachedBytes <= this.cacheCapacityBytes) return
     }
   }
 

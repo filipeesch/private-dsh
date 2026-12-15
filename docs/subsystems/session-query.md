@@ -29,7 +29,7 @@ interface SessionRecord {
 }
 ```
 
-`SessionLogSnapshot` is the complete detached, replay-validated raw log used by resume preflight. `SessionSurfaceSnapshot` is one exact-read surface observation rather than a retained subscription.
+`SessionLogSnapshot` is the complete replay-validated raw log used by resume preflight; persisted events are frozen and shared, headers and live events are detached. `SessionSurfaceSnapshot` is one exact-read surface observation rather than a retained subscription.
 
 ```ts type-equiv
 /** One validated detached observation of a logical session's complete raw log. */
@@ -38,8 +38,8 @@ interface SessionLogSnapshot {
   session: SessionHeader
   /** Exact number of fork-inherited events in the observed log. */
   inheritedEventCount: SessionLogOffset
-  /** Cloned contiguous raw events after in-memory interrupted-turn balancing and replay validation. */
-  events: SessionEvent[]
+  /** Frozen shared persisted events or detached live events after in-memory interrupted-turn balancing and replay validation. */
+  events: readonly SessionEvent[]
 }
 ```
 

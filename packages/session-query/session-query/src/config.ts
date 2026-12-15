@@ -11,6 +11,12 @@ export const SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY = 4
 /** Default maximum number of cold prepared-Session observations retained for reuse. */
 export const SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE = 5
 
+/** Default maximum estimated bytes of cold prepared-Session observations retained for reuse. */
+export const SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES = 256 * 1024 * 1024
+
+/** Estimated in-memory expansion from a compressed stored artifact to its decoded frozen events. */
+export const SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR = 4
+
 /** Backend-independent configuration inherited by every session-query implementation. */
 export interface Config {
   /** Maximum accepted raw read context on either side. Defaults to 50. */
@@ -23,6 +29,16 @@ export interface Config {
    * against this bound until released. Defaults to 5.
    */
   preparedSessionCacheSize?: number
+  /**
+   * Maximum estimated bytes of cold prepared-Session observations retained for
+   * reuse, estimated as compressed artifact bytes times
+   * `SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR`. Entries pinned by active
+   * observation leases do not count against this bound until released.
+   * A persistence backend whose `stat` result reports no `sizeBytes` contributes
+   * 0 estimated bytes, so only `preparedSessionCacheSize` bounds its entries.
+   * Defaults to 268435456.
+   */
+  preparedSessionCacheBytes?: number
 }
 
 /** Stable machine-routable failure taxonomy for session reads, traces, and search. */

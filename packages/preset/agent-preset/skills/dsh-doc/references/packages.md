@@ -134,6 +134,13 @@ Every package below exports a Cordis plugin that a bundle patch can name in a Lo
 | `@deepseek-ai/dsh-compaction-image-offload` | no | Durable image offload for image-capable routes: replace over-budget request images with placeholders and retry |
 | `@deepseek-ai/dsh-compaction-tool-result-pruner` | yes | Replay-safe model-free head/middle/tail pruning for tool-result surface nodes |
 
+## compute
+
+| Package | Config | Description |
+|---|---|---|
+| `@deepseek-ai/dsh-loop-health` | yes | Continuous event-loop delay, memory, and major-GC monitor for local diagnosis |
+| `@deepseek-ai/dsh-worker-pool` | yes | Plugin-usable worker-thread pool for CPU-bound work with cancellation, limits, ordering, and typed failures |
+
 ## computer-use
 
 | Package | Config | Description |

@@ -47,8 +47,11 @@ Choose this backend when consumers benefit from one artifact per session — nav
 | `root` | required | Root directory for all session files |
 | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
 | `listConcurrency` | `3` | Maximum directory, header, and stat reads in flight, shared by every concurrent listing of this backend |
+| `readSliceBudgetMs` | `8` | Maximum synchronous work before a cold read yields to the event loop |
+| `workerReadThresholdBytes` | `4194304` | Compressed-size threshold above which a current-generation Zstandard log is decoded and parsed in a worker thread |
+| `workerBatchEvents` | `500` | Maximum parsed event rows transferred per worker batch |
 
-Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle.
+Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle. Cold reads slice decoding, validation, adoption, and freezing to `readSliceBudgetMs`; when an optional `ctx.workerPool` is mounted and a current Zstandard artifact reaches `workerReadThresholdBytes`, a pool worker decodes frames and parses rows into `workerBatchEvents` batches while the main thread retains the shared scanner, validation, and torn-frame recovery. A worker start failure logs a local warning and falls back to the sliced path; a failure after the first batch fails the read without returning a partial log.
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-session-persistence-jsonl) is the exhaustive source for every accepted field and its JSDoc.
 

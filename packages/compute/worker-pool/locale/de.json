@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Worker-Pool",
+    "description": "Führen Sie CPU-intensive Arbeit eines Plugins auf begrenzten Worker-Threads aus."
+  }
+}
