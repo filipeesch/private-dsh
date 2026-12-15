@@ -6,11 +6,8 @@
  * @module @deepseek-ai/dsh-loop-health
  */
 
-import {
-  constants as perfConstants,
-  monitorEventLoopDelay,
-  PerformanceObserver,
-} from 'node:perf_hooks'
+import * as perfHooks from 'node:perf_hooks'
+import { constants as perfConstants, monitorEventLoopDelay, PerformanceObserver } from 'node:perf_hooks'
 import { Context, Service } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 
@@ -113,6 +110,15 @@ function resolveConfig(config: Config): ResolvedConfig {
   return { resolutionMs, windowMs, windowCount, warnP99Ms }
 }
 
+/**
+ * Report whether the running platform provides `monitorEventLoopDelay`. Node does; the browser
+ * preview Worker's `node:perf_hooks` stand-in only carries the clock.
+ * @returns whether the event-loop delay histogram can be created.
+ */
+function eventLoopDelaySupported(): boolean {
+  return typeof (perfHooks as { readonly monitorEventLoopDelay?: unknown }).monitorEventLoopDelay === 'function'
+}
+
 interface GcEntryDetail {
   readonly kind?: number
 }
@@ -122,7 +128,10 @@ interface GcEntryDetail {
  *
  * One warning is written to the local log for each closed window whose p99
  * exceeds `warnP99Ms`. Disposing this service stops sampling, clears the
- * timer, and releases the histogram and GC observer.
+ * timer, and releases the histogram and GC observer. A platform whose
+ * `node:perf_hooks` lacks `monitorEventLoopDelay`, such as the browser preview
+ * Worker, leaves the service inactive: it logs one info line and `snapshot()`
+ * returns `undefined`.
  */
 export class LoopHealthMonitor extends Service {
   static Config: z<Config> = z.object({
@@ -133,18 +142,23 @@ export class LoopHealthMonitor extends Service {
   })
 
   private readonly settings: ResolvedConfig
-  private readonly histogram: ReturnType<typeof monitorEventLoopDelay>
-  private readonly observer: PerformanceObserver
-  private readonly timer: NodeJS.Timeout
+  private readonly histogram: ReturnType<typeof monitorEventLoopDelay> | undefined
+  private readonly observer: PerformanceObserver | undefined
+  private readonly timer: NodeJS.Timeout | undefined
   private readonly closedWindows: LoopHealthWindow[] = []
   private windowStartedAt: number
   private majorGcMs = 0
-  private active = true
+  private active = false
 
   constructor(ctx: Context, config: Config = {}) {
     super(ctx, 'loopHealth')
     this.settings = resolveConfig(config)
     this.windowStartedAt = Date.now()
+    if (!eventLoopDelaySupported()) {
+      ctx.logger.info('loop-health: this platform has no event-loop delay monitor; the service stays inactive')
+      return
+    }
+    this.active = true
     this.histogram = monitorEventLoopDelay({ resolution: this.settings.resolutionMs })
     this.histogram.enable()
     this.observer = new PerformanceObserver((list) => {
@@ -178,25 +192,26 @@ export class LoopHealthMonitor extends Service {
     if (!this.active) return
     this.active = false
     clearInterval(this.timer)
-    this.histogram.disable()
-    this.observer.disconnect()
+    this.histogram?.disable()
+    this.observer?.disconnect()
     this.closedWindows.length = 0
   }
 
   private readWindow(startedAt: number, endedAt: number | undefined): LoopHealthWindow {
-    const count = this.histogram.count
+    const histogram = this.histogram as NonNullable<LoopHealthMonitor['histogram']>
+    const count = histogram.count
     const memory = process.memoryUsage()
-    const ms = (value: number): number => this.histogram.count > 0 ? value / 1e6 : 0
+    const ms = (value: number): number => histogram.count > 0 ? value / 1e6 : 0
     return {
       startedAt,
       endedAt,
       count,
-      minMs: ms(this.histogram.min),
-      meanMs: ms(this.histogram.mean),
-      p50Ms: ms(this.histogram.percentile(50)),
-      p90Ms: ms(this.histogram.percentile(90)),
-      p99Ms: ms(this.histogram.percentile(99)),
-      maxMs: ms(this.histogram.max),
+      minMs: ms(histogram.min),
+      meanMs: ms(histogram.mean),
+      p50Ms: ms(histogram.percentile(50)),
+      p90Ms: ms(histogram.percentile(90)),
+      p99Ms: ms(histogram.percentile(99)),
+      maxMs: ms(histogram.max),
       heapUsedBytes: memory.heapUsed,
       rssBytes: memory.rss,
       majorGcMs: this.majorGcMs,
@@ -207,7 +222,7 @@ export class LoopHealthMonitor extends Service {
     if (!this.active) return
     const endedAt = Date.now()
     const window = this.readWindow(this.windowStartedAt, endedAt)
-    this.histogram.reset()
+    this.histogram?.reset()
     this.majorGcMs = 0
     this.windowStartedAt = endedAt
     this.closedWindows.push(window)

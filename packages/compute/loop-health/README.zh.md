@@ -44,7 +44,7 @@ kind: "package-reference"
 | `windowCount` | `6` | `snapshot().windows` 中保留的已关闭窗口数 |
 | `warnP99Ms` | `100` | 每个已关闭窗口写入一条警告的 p99 阈值 |
 
-`snapshot()` 返回当前打开的窗口与保留的已关闭窗口，每个窗口包含 `count`、`minMs`、`meanMs`、`p50Ms`、`p90Ms`、`p99Ms`、`maxMs`、`heapUsedBytes`、`rssBytes` 与 `majorGcMs`。拥有它的上下文销毁后，`snapshot()` 返回 `undefined` 且采样停止。
+`snapshot()` 返回当前打开的窗口与保留的已关闭窗口，每个窗口包含 `count`、`minMs`、`meanMs`、`p50Ms`、`p90Ms`、`p99Ms`、`maxMs`、`heapUsedBytes`、`rssBytes` 与 `majorGcMs`。拥有它的上下文销毁后，`snapshot()` 返回 `undefined` 且采样停止。在 `node:perf_hooks` 没有 `monitorEventLoopDelay` 的平台（例如浏览器预览 Worker）上，服务会激活但不采样，只记录一条 info 日志，`snapshot()` 始终返回 `undefined`。
 
 -----
 

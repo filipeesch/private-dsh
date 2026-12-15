@@ -44,7 +44,7 @@ Mount the plugin in a Host profile; it samples automatically and is unref'd so i
 | `windowCount` | `6` | Number of closed windows retained in `snapshot().windows` |
 | `warnP99Ms` | `100` | p99 threshold that logs one warning per closed window |
 
-`snapshot()` returns the current open window plus retained closed windows, each carrying `count`, `minMs`, `meanMs`, `p50Ms`, `p90Ms`, `p99Ms`, `maxMs`, `heapUsedBytes`, `rssBytes`, and `majorGcMs`. After its owning context is disposed, `snapshot()` returns `undefined` and sampling has stopped.
+`snapshot()` returns the current open window plus retained closed windows, each carrying `count`, `minMs`, `meanMs`, `p50Ms`, `p90Ms`, `p99Ms`, `maxMs`, `heapUsedBytes`, `rssBytes`, and `majorGcMs`. After its owning context is disposed, `snapshot()` returns `undefined` and sampling has stopped. On a platform whose `node:perf_hooks` has no `monitorEventLoopDelay`, such as the browser preview Worker, the service activates without sampling, logs one info line, and `snapshot()` always returns `undefined`.
 
 -----
 
