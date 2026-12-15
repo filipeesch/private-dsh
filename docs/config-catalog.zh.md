@@ -2262,7 +2262,7 @@ export type Config = Readonly<Record<string, never>>
 
 ## `@deepseek-ai/dsh-loop-health`
 
-- `source`: [`packages/compute/loop-health/src/index.ts:33`](../packages/compute/loop-health/src/index.ts)
+- `source`: [`packages/compute/loop-health/src/index.ts:30`](../packages/compute/loop-health/src/index.ts)
 
 ```ts config-catalog
 /** Configuration for the event-loop health monitor. */

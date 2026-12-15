@@ -2147,7 +2147,7 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
   {
     key: 'loopHealth',
     summary: 'Measure event-loop delay, memory, and major-GC time in rotating windows.',
-    description: 'Measure event-loop delay, memory, and major-GC time in rotating windows.\n\nOne warning is written to the local log for each closed window whose p99 exceeds `warnP99Ms`. Disposing this service stops sampling, clears the timer, and releases the histogram and GC observer.',
+    description: 'Measure event-loop delay, memory, and major-GC time in rotating windows.\n\nOne warning is written to the local log for each closed window whose p99 exceeds `warnP99Ms`. Disposing this service stops sampling, clears the timer, and releases the histogram and GC observer. A platform whose `node:perf_hooks` lacks `monitorEventLoopDelay`, such as the browser preview Worker, leaves the service inactive: it logs one info line and `snapshot()` returns `undefined`.',
     methods: [
       {
         signature: 'snapshot(): LoopHealthSnapshot | undefined',

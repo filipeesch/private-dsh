@@ -35,7 +35,7 @@ Generated from source by `scripts/gen-cordis-catalog.ts` (verified fresh by `pnp
 
 Measure event-loop delay, memory, and major-GC time in rotating windows.
 
-One warning is written to the local log for each closed window whose p99 exceeds `warnP99Ms`. Disposing this service stops sampling, clears the timer, and releases the histogram and GC observer.
+One warning is written to the local log for each closed window whose p99 exceeds `warnP99Ms`. Disposing this service stops sampling, clears the timer, and releases the histogram and GC observer. A platform whose `node:perf_hooks` lacks `monitorEventLoopDelay`, such as the browser preview Worker, leaves the service inactive: it logs one info line and `snapshot()` returns `undefined`.
 
 ```ts cordis-catalog
 /**
