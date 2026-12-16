@@ -36,6 +36,7 @@
     "lib/runner.js",
     "lib/runner-*.js",
     "lib/output.js",
+    "lib/spawn-worker.js",
     "scripts/ensure-spawn-helper.mjs",
     "lib/types/**/*.d.ts",
     "lib/types/**/*.d.ts.map",
@@ -49,7 +50,13 @@
   "peerDependencies": {
     "@deepseek-ai/dsh-subprocess": "workspace:*",
     "@deepseek-ai/dsh-timeout": "workspace:*",
+    "@deepseek-ai/dsh-worker-pool": "workspace:*",
     "@deepseek-ai/cordis": "workspace:~"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh-worker-pool": {
+      "optional": true
+    }
   },
   "dependencies": {
     "@deepseek-ai/dsh-lazy-require": "workspace:*",
@@ -58,8 +65,11 @@
     "node-pty": "1.2.0-beta.15"
   },
   "devDependencies": {
+    "@deepseek-ai/cordis-plugin-include": "workspace:~",
+    "@deepseek-ai/cordis-plugin-loader": "workspace:~",
     "@deepseek-ai/dsh-loader-smoke": "workspace:*",
     "@deepseek-ai/dsh-subprocess": "workspace:*",
+    "@deepseek-ai/dsh-worker-pool": "workspace:*",
     "@deepseek-ai/dsh-timeout": "workspace:*",
     "@deepseek-ai/cordis": "workspace:~"
   }

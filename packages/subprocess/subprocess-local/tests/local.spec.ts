@@ -958,9 +958,12 @@ describe('LocalSubprocessRuntime', () => {
       const first = runtime.spawn(spec('true'))
       const second = runtime.spawn(spec('true'))
       await Promise.all([first.done, second.done])
-      expect(warning).toHaveBeenCalledOnce()
+      expect(warning).toHaveBeenCalledTimes(2)
       expect(warning).toHaveBeenCalledWith(
         expect.stringContaining('descendants that escape the process group'),
+      )
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining('spawn worker is unavailable'),
       )
     } finally {
       warning.mockRestore()

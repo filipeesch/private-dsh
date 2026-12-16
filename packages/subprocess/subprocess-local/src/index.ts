@@ -32,7 +32,9 @@ import {
   validateSubprocessSpec,
 } from './spawn.ts'
 import { logSpillFailure, prepareManagedProcessBinding } from './output.ts'
-import type { LocalSubprocessHandle, SpawnInternals } from './spawn.ts'
+import { ExitSweeper } from './exit-sweeper.ts'
+import type {} from '@deepseek-ai/dsh-worker-pool'
+import type { LocalSubprocessHandle, SpawnInternals, SpawnWorkerStream } from './spawn.ts'
 import {
   confirmLinuxManager,
   LinuxScopeNotStartedError,
@@ -77,6 +79,14 @@ function loadNodePty(): typeof NodePty {
 export class LocalSubprocessRuntime extends SubprocessRuntime {
   /** Live handles retained for normal disposal and synchronous host-exit finalization. */
   private live = new Set<LocalSubprocessHandle>()
+  /** One exit sweeper shared by every fallback-owned handle of this provider. */
+  private readonly exitSweeper = new ExitSweeper()
+  /** Lazily created spawn-worker pool, owned by this provider context. */
+  private workerSpawnPoolInstance: SpawnWorkerStream | undefined
+  /** Number of in-flight spawn-worker streams occupying the single worker. */
+  private workerSpawnActive = 0
+  /** Provider-lifetime latch suppressing repeated spawn-worker fallback warnings. */
+  private workerSpawnWarningIssued = false
   /** Live terminals retained through normal quiescence or host-exit finalization. */
   private terminals = new Set<LocalTerminalHandle>()
   /** Caller endpoints retained until close, independently of managed process lifetime. */
@@ -116,6 +126,7 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
   private readonly reportSpillFailure = logSpillFailure(this.ctx.logger, 'subprocess-local')
 
   private terminateForHostExit(): void {
+    this.exitSweeper.sweepNow()
     for (const handle of this.live) {
       try {
         handle.terminateForHostExit()
@@ -133,6 +144,7 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
   }
 
   private async disposeManagedProcesses(): Promise<void> {
+    this.exitSweeper.sweepNow()
     // Request termination, then await MANAGED-RANGE exit — not just the
     // direct command's settlement — so even a surviving descendant cannot
     // outlive the fiber. Keep both sets authoritative while these waits are
@@ -159,6 +171,15 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
     const failures: unknown[] = []
     for (const outcome of outcomes) {
       if (outcome.status === 'rejected') failures.push(outcome.reason)
+    }
+    if (this.workerSpawnPoolInstance !== undefined) {
+      const pool = this.workerSpawnPoolInstance
+      this.workerSpawnPoolInstance = undefined
+      try {
+        await pool.dispose?.()
+      } catch (error: unknown) {
+        this.ctx.logger.warn(`subprocess-local: spawn worker pool disposal failed: ${String(error)}`)
+      }
     }
     if (failures.length > 0) this.terminateForHostExit()
     if (failures.length === 1) throw failures[0]
@@ -212,7 +233,18 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
     const env = targetEnvironment(spec)
     const containmentMode = this.selectContainmentMode('ordinary')
     let handle: LocalSubprocessHandle
-    const internals: SpawnInternals = { ...this.internals, onSpillFailure: this.reportSpillFailure }
+    const internals: SpawnInternals = {
+      ...this.internals,
+      sweeper: this.internals.sweeper ?? this.exitSweeper,
+      onSpillFailure: this.reportSpillFailure,
+      ...this.internals.workerPool !== undefined ? {} : { workerPool: this.workerSpawnPool() },
+      onWorkerFallback: this.internals.onWorkerFallback ?? ((reason: string) => { this.warnWorkerFallback(reason) }),
+      acquireWorker: this.internals.acquireWorker ?? (() => {
+        if (this.workerSpawnActive > 0) return undefined
+        this.workerSpawnActive += 1
+        return () => { this.workerSpawnActive -= 1 }
+      }),
+    }
     if (containmentMode === 'fallback') {
       handle = spawnSubprocess(spec, internals)
     } else {
@@ -268,6 +300,31 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
     }
     this.warnFallback(platform, kind, fallbackReason)
     return 'fallback'
+  }
+
+  private workerSpawnPool(): SpawnWorkerStream | undefined {
+    if (this.workerSpawnPoolInstance !== undefined) return this.workerSpawnPoolInstance
+    const service = this.ctx.get('workerPool')
+    if (service === undefined) return undefined
+    try {
+      this.workerSpawnPoolInstance = service.pool({
+        name: 'subprocess-local-spawn',
+        entry: new URL(import.meta.url.endsWith('.ts') ? './spawn-worker.ts' : './spawn-worker.js', import.meta.url),
+        size: 1,
+      })
+    } catch (error: unknown) {
+      this.warnWorkerFallback(error instanceof Error ? error.message : String(error))
+      return undefined
+    }
+    return this.workerSpawnPoolInstance
+  }
+
+  private warnWorkerFallback(reason: string): void {
+    if (this.workerSpawnWarningIssued) return
+    this.workerSpawnWarningIssued = true
+    this.ctx.logger.warn(
+      `subprocess-local: falling back to main-thread spawn because the spawn worker is unavailable: ${reason}`,
+    )
   }
 
   private warnFallback(
