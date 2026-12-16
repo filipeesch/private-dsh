@@ -116,6 +116,30 @@ describe('mandatory V4 compaction restoration', () => {
     expect(() => reopen(compact().slice(0, 5))).not.toThrow()
   })
 
+  it('rejects a shadowed sequence mismatch in any position', () => {
+    const surface = [1, 2, 3]
+    const rows = (): Row[] => [
+      row('turn/start', { turn: 1 }),
+      { ...input(), data: { ...user(), id: 'surface-1' } },
+      { ...input(), data: { ...user(), id: 'surface-2' } },
+      { ...input(), data: { ...user(), id: 'surface-3' } },
+      row('compaction/start', { compactionId: 'c', turn: 1, sourceCommandId: 'cmd' }),
+      row('compaction/summary', {
+        compactionId: 'c', sourceCommandId: 'cmd', summary: [{ type: 'text', text: 'summary' }],
+        shadowedRange: { start: 1, end: 3 }, shadowedSeqs: surface, shadowedTokenCount: 3,
+        provider: 'mock', model: 'mock',
+      }),
+      row('compaction/end', { compactionId: 'c', sourceCommandId: 'cmd', turn: 1 }),
+      row('turn/end', { turn: 1, reason: { kind: 'completed' } }),
+    ]
+    expect(() => reopen(rows())).not.toThrow()
+    for (const shadowedSeqs of [[0, 2, 3], [1, 3, 3], [1, 2, 4], [1, 2], [1, 2, 3, 3]]) {
+      const invalid = rows()
+      invalid[5] = { ...invalid[5]!, data: { ...invalid[5]!.data, shadowedSeqs } }
+      expect(() => reopen(invalid)).toThrow(/shadowedSeqs do not name an exact current surface span/)
+    }
+  })
+
   it.each([
     ['checkpoint identity', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'WRONG', sourceCommandId: 'cmd' } })],
     ['checkpoint command', change(compact(), 4, { source: { kind: 'compact-checkpoint', compactionId: 'c', sourceCommandId: 'WRONG' } })],

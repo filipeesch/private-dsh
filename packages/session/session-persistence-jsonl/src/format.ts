@@ -9,6 +9,7 @@
  */
 
 import { isAbsolute, join } from 'node:path'
+import { scheduler } from 'node:timers/promises'
 import {
   SESSION_FORMAT_VERSION,
   KNOWN_SESSION_EVENT_TYPES,
@@ -21,10 +22,10 @@ import type {
   SessionLogOffset as SessionLogOffsetType,
 } from '@deepseek-ai/dsh-session'
 import { parseSessionFormatLogFilename, sessionFormatLogFilename, SessionFormatUnsupportedMigrationError } from '@deepseek-ai/dsh-session-format'
-import type { SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
+import type { SessionFormatArtifact, SessionFormatEvent } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatRecovery, SessionFormatRestore } from '@deepseek-ai/dsh-session-format'
 import { sessionFormatCatalog } from '@deepseek-ai/dsh-session-format-catalog'
-import { assertV4RowAdmission, assertReleasedV4Relationships } from '@deepseek-ai/dsh-session-format-v3-to-v4'
+import { assertV4RowAdmission, assertReleasedV4Relationships, createReleasedV4RelationshipsValidator } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import {
   SessionFormatUnsupportedError,
   sessionFormatVersionRefusal,
@@ -545,6 +546,37 @@ export class SessionLogScanner {
     this.finished = true
     const artifact = this.restore.finish()
     assertReleasedV4Relationships(artifact, KNOWN_SESSION_EVENT_TYPES)
+    return this.scanResult(artifact)
+  }
+
+  /**
+   * Finish scanning and validate relationships in slices bounded by
+   * `budgetMs`, yielding to the event loop between slices and observing the
+   * abort signal. Produces the same result and refusal text as {@link finish}.
+   * @param budgetMs - maximum synchronous time before yielding to the event loop.
+   * @param signal - optional cancellation observed before events and at each yield.
+   * @returns the header, contiguous event prefix, and safe truncation offset.
+   */
+  async finishSliced(budgetMs: number, signal?: AbortSignal): Promise<SessionLogScan> {
+    signal?.throwIfAborted()
+    this.finished = true
+    const artifact = this.restore.finish()
+    const validator = createReleasedV4RelationshipsValidator(artifact, KNOWN_SESSION_EVENT_TYPES)
+    let deadline = performance.now() + budgetMs
+    for (const event of artifact.events) {
+      signal?.throwIfAborted()
+      validator.accept(event)
+      if (performance.now() >= deadline) {
+        await scheduler.yield()
+        signal?.throwIfAborted()
+        deadline = performance.now() + budgetMs
+      }
+    }
+    validator.finish()
+    return this.scanResult(artifact)
+  }
+
+  private scanResult(artifact: SessionFormatArtifact): SessionLogScan {
     return {
       meta: this.meta,
       inheritedEventCount: SessionLogOffset(artifact.inheritedEventCount),

@@ -120,7 +120,7 @@ export interface Config extends SessionQueryConfig {
   /**
    * Maximum estimated decoded bytes the inherited prepared-Session cache retains.
    * A backend that reports no stored size counts as 0 bytes and is bounded only by
-   * `preparedSessionCacheSize`. Defaults to 268435456.
+   * `preparedSessionCacheSize`. Defaults to 67108864.
    */
   preparedSessionCacheBytes?: number
 }

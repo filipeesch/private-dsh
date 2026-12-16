@@ -12,7 +12,7 @@ export const SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY = 4
 export const SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE = 5
 
 /** Default maximum estimated bytes of cold prepared-Session observations retained for reuse. */
-export const SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES = 256 * 1024 * 1024
+export const SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES = 64 * 1024 * 1024
 
 /** Estimated in-memory expansion from a compressed stored artifact to its decoded frozen events. */
 export const SESSION_QUERY_PREPARED_SESSION_EXPANSION_FACTOR = 4
@@ -36,7 +36,7 @@ export interface Config {
    * observation leases do not count against this bound until released.
    * A persistence backend whose `stat` result reports no `sizeBytes` contributes
    * 0 estimated bytes, so only `preparedSessionCacheSize` bounds its entries.
-   * Defaults to 268435456.
+   * Defaults to 67108864.
    */
   preparedSessionCacheBytes?: number
 }

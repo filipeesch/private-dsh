@@ -71,11 +71,17 @@ export type { JsonlCompression } from './format.ts'
  */
 const COLD_LOG_MEMO_MAX_ENTRIES = 2
 
+/**
+ * Internal locator-cache bound: one entry per recently located or listed
+ * Session id, holding only its project directory path.
+ */
+const SESSION_DIR_CACHE_MAX_ENTRIES = 1024
+
 const DEFAULT_COMPRESSION: JsonlCompression = 'zstd'
 /** Default maximum synchronous work before a cold read yields to the event loop. */
 const DEFAULT_READ_SLICE_BUDGET_MS = 8
 /** Default compressed-size threshold above which a current zstd log is decoded in a worker. */
-const DEFAULT_WORKER_READ_THRESHOLD_BYTES = 4 * 1024 * 1024
+const DEFAULT_WORKER_READ_THRESHOLD_BYTES = 1 * 1024 * 1024
 /** Default number of parsed event rows per worker transfer batch. */
 const DEFAULT_WORKER_BATCH_EVENTS = 500
 
@@ -114,7 +120,7 @@ export interface Config {
   /**
    * Compressed-size threshold, in bytes, above which a current-generation
    * Zstandard log is decoded and parsed in a worker thread. Must be a positive
-   * safe integer; defaults to 4194304.
+   * safe integer; defaults to 1048576.
    */
   workerReadThresholdBytes?: number
   /**
@@ -302,10 +308,13 @@ async function finishZstdPrefix(
   scanner: SessionLogScanner,
   completeEventCount: number,
   torn: { readonly start: number; readonly bytes: Buffer } | undefined,
+  sliceBudgetMs: number,
   signal?: AbortSignal,
 ): Promise<ParsedStoredLog> {
   if (torn === undefined) {
-    const prefix = scanner.finish()
+    await scheduler.yield()
+    signal?.throwIfAborted()
+    const prefix = await scanner.finishSliced(sliceBudgetMs, signal)
     return {
       meta: prefix.meta,
       inheritedEventCount: prefix.inheritedEventCount,
@@ -326,7 +335,9 @@ async function finishZstdPrefix(
   }
   signal?.throwIfAborted()
   scanner.write(recoveredPlaintext)
-  const prefix = scanner.finish()
+  await scheduler.yield()
+  signal?.throwIfAborted()
+  const prefix = await scanner.finishSliced(sliceBudgetMs, signal)
   return {
     meta: prefix.meta,
     inheritedEventCount: prefix.inheritedEventCount,
@@ -489,6 +500,8 @@ class JsonlSessionPersistence extends SessionPersistence {
    * revision guard.
    */
   private readonly coldLogMemo = new Map<SessionId, StoredLog>()
+  /** Bounded Session id to project directory cache; full scans and list() fill it. */
+  private readonly sessionDirCache = new Map<SessionId, string>()
   /**
    * Generation headers observed by the latest complete listing, keyed by
    * source path and guarded by the stat-derived revision, so a listing reads
@@ -738,6 +751,9 @@ class JsonlSessionPersistence extends SessionPersistence {
         sizeBytes: Number(identity.size),
         location: { kind: 'jsonl', path: artifact.path },
       })
+    }
+    for (const artifact of artifacts) {
+      this.rememberSessionDir(artifact.header.id, dirname(dirname(artifact.path)))
     }
     for (const [id, entry] of pending) {
       if (!listed.has(id)) snapshots.push({ header: entry.header, revision: entry.revision })
@@ -1082,7 +1098,7 @@ class JsonlSessionPersistence extends SessionPersistence {
       if (scanner === undefined || complete === undefined) {
         throw new Error('empty or header-less Zstandard session log')
       }
-      return await finishZstdPrefix(scanner, complete.eventCount, torn, signal)
+      return await finishZstdPrefix(scanner, complete.eventCount, torn, this.coldRead.readSliceBudgetMs, signal)
     } catch (error: unknown) {
       if (signal?.aborted) signal.throwIfAborted()
       if (isWorkerPoolError(error)) {
@@ -1196,9 +1212,11 @@ class JsonlSessionPersistence extends SessionPersistence {
   }
 
   /**
-   * Resolve a session's current-generation log path.
+   * Resolve a session's current-generation log path. A Session id seen by a
+   * previous lookup or listing resolves from its cached project directory with
+   * one directory listing; a cache miss falls back to a full scan.
    * @param id - the stored session to locate.
-   * @param signal - optional cancellation for the directory scans.
+   * @param signal - optional cancellation for the directory listings.
    * @returns the current artifact path, or `undefined` while only a historical generation exists.
    */
   async resolveCurrentLog(id: SessionId, signal?: AbortSignal): Promise<string | undefined> {
@@ -1357,6 +1375,7 @@ class JsonlSessionPersistence extends SessionPersistence {
         scanner,
         complete.eventCount,
         tornStart === undefined ? undefined : { start: tornStart, bytes: buffer.subarray(tornStart) },
+        sliceBudgetMs,
         signal,
       )
     } catch (error) {
@@ -1896,22 +1915,47 @@ class JsonlSessionPersistence extends SessionPersistence {
     }
   }
 
-  /** Find the unique authoritative generation for an id across project directories. */
+  /**
+   * Find the unique authoritative generation for an id across project
+   * directories. A cached project directory is checked with one directory
+   * listing; any miss falls back to a full scan that refreshes the cache.
+   * Duplicate ids are detected by full scans.
+   */
   private async findLog(id: SessionId, signal?: AbortSignal): Promise<ResolvedJsonlGeneration | undefined> {
-    const matches: ResolvedJsonlGeneration[] = []
+    signal?.throwIfAborted()
+    const cachedProjectDir = this.sessionDirCache.get(id)
+    if (cachedProjectDir !== undefined) {
+      const dir = join(cachedProjectDir, encodeSegment(id))
+      const selected = await this.resolveGenerationInDirectory(dir, signal)
+      if (selected !== undefined) return selected
+      this.sessionDirCache.delete(id)
+    }
+    const matches: Array<{ projectDir: string; selected: ResolvedJsonlGeneration }> = []
     for (const project of await this.listProjectDirs(signal)) {
-      signal?.throwIfAborted()
-      await this.rejectLegacyFlatArtifact(project, id, signal)
       signal?.throwIfAborted()
       const dir = join(project, encodeSegment(id))
       const selected = await this.resolveGenerationInDirectory(dir, signal)
-      if (selected !== undefined) matches.push(selected)
+      if (selected !== undefined) matches.push({ projectDir: project, selected })
     }
     if (matches.length > 1) {
+      this.sessionDirCache.delete(id)
       throw new Error(`duplicate JSONL session id "${id}" appears in multiple project directories`)
     }
     signal?.throwIfAborted()
-    return matches[0]
+    const match = matches[0]
+    if (match === undefined) return undefined
+    this.rememberSessionDir(id, match.projectDir)
+    return match.selected
+  }
+
+  /** Record one located Session's project directory, evicting the oldest entry past the bound. */
+  private rememberSessionDir(id: SessionId, projectDirPath: string): void {
+    this.sessionDirCache.delete(id)
+    this.sessionDirCache.set(id, projectDirPath)
+    for (const oldest of this.sessionDirCache.keys()) {
+      if (this.sessionDirCache.size <= SESSION_DIR_CACHE_MAX_ENTRIES) break
+      this.sessionDirCache.delete(oldest)
+    }
   }
 
   /** Require an existing configured root to be a readable directory. */
@@ -2030,21 +2074,6 @@ class JsonlSessionPersistence extends SessionPersistence {
     })
   }
 
-  private async rejectLegacyFlatArtifact(
-    project: string,
-    id: SessionId,
-    signal?: AbortSignal,
-  ): Promise<void> {
-    signal?.throwIfAborted()
-    const encoded = encodeSegment(id)
-    for (const compression of ['zstd', 'none'] as const) {
-      const path = join(project, encoded + logSuffix(compression))
-      const artifactExists = await this.exists(path)
-      signal?.throwIfAborted()
-      if (artifactExists) throw this.legacyLayout(path)
-    }
-  }
-
   private async rejectOppositeArtifact(cwd: string | undefined, id: SessionId): Promise<void> {
     const path = await this.findOppositeGenerationInDirectory(sessionDir(this.root, cwd, id))
     if (path !== undefined) throw this.encodingMismatch(path)
@@ -2087,45 +2116,6 @@ class JsonlSessionPersistence extends SessionPersistence {
     )
   }
 
-  private async exists(path: string): Promise<boolean> {
-    try {
-      const handle = await open(path, 'r')
-      await handle.close()
-      return true
-    } catch (error) {
-      // Only ENOENT means absent. A permission/I/O error must surface rather
-      // than letting load or collision checks proceed under false absence.
-      /* v8 ignore else -- Windows reports file-valued parents as ENOENT; POSIX covers direct ENOTDIR. */
-      if (isENOENT(error)) {
-        // Windows reports ENOENT, not ENOTDIR, for `regular-file/child`, so it
-        // alone verifies the immediate parent to keep a blocked session
-        // directory a storage fault. POSIX open already reported ENOTDIR before
-        // this point, where the extra stat would only cost a syscall per probe.
-        /* v8 ignore next -- native Windows coverage exercises this platform dispatch; POSIX reports ENOTDIR from open */
-        if (process.platform === 'win32') await this.assertLogParentAllowsAbsence(path)
-        return false
-      }
-      /* v8 ignore next -- Windows repairs ENOTDIR from ENOENT above; POSIX covers direct ENOTDIR. */
-      throw error
-    }
-  }
-
-  /* v8 ignore start -- native Windows coverage exercises this repair; POSIX open reports ENOTDIR before this point. */
-  private async assertLogParentAllowsAbsence(path: string): Promise<void> {
-    try {
-      const parent = dirname(path)
-      const info = await stat(parent)
-      if (info.isDirectory()) return
-      const error = new Error(`ENOTDIR: parent path exists but is not a directory: ${parent}`) as NodeJS.ErrnoException
-      error.code = 'ENOTDIR'
-      error.path = parent
-      throw error
-    } catch (error) {
-      if (isENOENT(error)) return
-      throw error
-    }
-  }
-  /* v8 ignore stop */
 }
 
 /** JSONL persistence plugin label. */

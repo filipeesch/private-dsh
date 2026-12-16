@@ -218,6 +218,8 @@ describe('SQLite session search', () => {
     expect((defaultCtx.sessionQuery as SqliteSessionQueryEngine).config.openAt).toBe('startup')
     expect((defaultCtx.sessionQuery as SqliteSessionQueryEngine).config.persistedReadConcurrency)
       .toBe(SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY)
+    expect((defaultCtx.sessionQuery as SqliteSessionQueryEngine).config.preparedSessionCacheBytes)
+      .toBe(67_108_864)
 
     const configuredValue = 2
     const configured = new SqliteSessionQueryEngine.Config({

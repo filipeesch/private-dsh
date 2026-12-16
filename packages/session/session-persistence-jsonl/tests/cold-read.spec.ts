@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { SessionSeq, type SessionEvent, type SessionHeader, type SessionId } from '@deepseek-ai/dsh-session'
+import { brandString } from '@deepseek-ai/dsh-brand'
+import { freezeMessage, type MessageId } from '@deepseek-ai/dsh-llm'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import {
   logPath, sessionDir, toHeaderLine,
@@ -156,11 +158,86 @@ describe('cold-read slice configuration', () => {
       .rejects.toThrow(/readSliceBudgetMs/)
   })
 
-  it('defaults the slice budget to 8 ms', async () => {
+
+  it('routes 0.8 MiB and 1.2 MiB logs by the default 1 MiB threshold with identical events', async () => {
+    const root = await freshRoot()
+    const small = await writeSizedLog(root, 'threshold-0-8', 1_100)
+    const large = await writeSizedLog(root, 'threshold-1-2', 1_700)
+    const smallBytes = (await stat(logPath(root, small.cwd, small.id, 'zstd'))).size
+    const largeBytes = (await stat(logPath(root, large.cwd, large.id, 'zstd'))).size
+    expect(smallBytes).toBeGreaterThanOrEqual(838_861)
+    expect(smallBytes).toBeLessThan(1_048_576)
+    expect(largeBytes).toBeGreaterThanOrEqual(1_258_292)
+
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(WorkerPoolService)
+    const poolSpy = vi.spyOn(ctx.workerPool, 'pool')
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'zstd' })
+    const smallRead = await readLog(ctx, small.id)
+    expect(smallRead.events).toHaveLength(1_102)
+    expect(poolSpy).not.toHaveBeenCalled()
+    const largeRead = await readLog(ctx, large.id)
+    expect(largeRead.events).toHaveLength(1_702)
+    expect(poolSpy).toHaveBeenCalledTimes(1)
+
+    const sliced = await mount(root, { compression: 'zstd', workerReadThresholdBytes: 1_000_000_000 })
+    expect((await readLog(sliced, large.id)).events).toEqual(largeRead.events)
+    expect((await readLog(sliced, small.id)).events).toEqual(smallRead.events)
+  }, 60_000)
+
+  it('defaults the slice budget to 8 ms and the worker threshold to 1 MiB', async () => {
     const root = await freshRoot()
     expect(JsonlSessionPersistence.Config({ root }).readSliceBudgetMs).toBe(8)
+    expect(JsonlSessionPersistence.Config({ root }).workerReadThresholdBytes).toBe(1_048_576)
   })
 })
+
+
+/** Write a deterministic incompressible zstd log with {@link eventCount} user messages. */
+async function writeSizedLog(root: string, id: string, eventCount: number): Promise<SessionHeader> {
+  const header = meta(id, '/work')
+  await mkdir(sessionDir(root, header.cwd, header.id), { recursive: true })
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  const state = { value: 0x9e3779b9 }
+  const payload = (): string => {
+    let output = ''
+    for (let index = 0; index < 1024; index += 1) {
+      state.value ^= state.value << 13
+      state.value ^= state.value >>> 17
+      state.value ^= state.value << 5
+      output += alphabet[(state.value >>> 0) % alphabet.length] as string
+    }
+    return output
+  }
+  const events: SessionEvent[] = [{ type: 'turn/start', seq: SessionSeq(0), time: 0, data: { turn: 1 } }]
+  for (let index = 0; index < eventCount; index += 1) {
+    events.push({
+      type: 'user/message',
+      seq: SessionSeq(events.length),
+      time: events.length,
+      surfaceOp: 'append',
+      data: freezeMessage({
+        id: brandString<MessageId>(`${id}-${String(index)}`),
+        role: 'user',
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: payload() }],
+      }),
+    })
+  }
+  events.push({
+    type: 'turn/end',
+    seq: SessionSeq(events.length),
+    time: events.length,
+    data: { turn: 1, reason: { kind: 'completed' } },
+  })
+  const frames = [await compressZstdFrame(`${JSON.stringify(toHeaderLine(header))}\n`)]
+  for (let start = 0; start < events.length; start += 250) {
+    frames.push(await compressZstdFrame(`${events.slice(start, start + 250).map(event => JSON.stringify(event)).join('\n')}\n`))
+  }
+  await writeFile(logPath(root, header.cwd, header.id, 'zstd'), Buffer.concat(frames))
+  return header
+}
 
 describe('sliced cold reads equal unsliced reads', () => {
   it('matches on an ordinary log regardless of slice budget', async () => {

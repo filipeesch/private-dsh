@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path'
 import { SessionFormatError, SessionFormatUnsupportedMigrationError, isSessionFormatJsonObject, sessionFormatCount } from '@deepseek-ai/dsh-session-format'
 import type { SessionFormatArtifact, SessionFormatEvent, SessionFormatJsonObject, SessionFormatJsonValue } from '@deepseek-ai/dsh-session-format'
 import { assertV4DeveloperData } from './developer.ts'
-import { assertV4LifecycleRelationships } from './relationships.ts'
+import { Relationships } from './relationships.ts'
 import { assertV4MessageSources } from './message-sources.ts'
 import { catalogFact } from './facts.ts'
 import { assertV4RetiredSyntax } from './retired-syntax.ts'
@@ -108,31 +108,72 @@ export function validateDeliveryAccepted(event: SessionFormatEvent, currentVersi
  * @param knownEventTypes - installed event types whose payloads this reader interprets.
  */
 export function assertReleasedV4Relationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
+  const validator = createReleasedV4RelationshipsValidator(artifact, knownEventTypes)
+  for (const event of artifact.events) validator.accept(event)
+  validator.finish()
+}
+
+/** Per-event native V4 relationship validation with one final error check. */
+export interface ReleasedV4RelationshipsValidator {
+  /** Validate the next event in artifact sequence order. */
+  accept(event: SessionFormatEvent): void
+  /** Report a deferred lifecycle refusal after every event was accepted. */
+  finish(): void
+}
+
+/**
+ * Create an accept-per-event validator with the same checks and refusal text
+ * as {@link assertReleasedV4Relationships}. Whole-artifact checks keep their
+ * precedence: an envelope or catalog refusal at any event is reported before
+ * a lifecycle refusal recorded at an earlier event.
+ * @param artifact - complete detached V4 artifact whose events are accepted in order.
+ * @param knownEventTypes - installed event types whose payloads this reader interprets.
+ * @returns validator that accepts each event once and completes with finish().
+ */
+export function createReleasedV4RelationshipsValidator(
+  artifact: SessionFormatArtifact,
+  knownEventTypes: ReadonlySet<string>,
+): ReleasedV4RelationshipsValidator {
   const ids = new Set<string>()
   const names = new Set<string>()
-  for (const event of artifact.events) {
-    if (!knownEventTypes.has(event.type)) continue
-    assertV4DeveloperData(event)
-    assertV4MessageSources(event)
-    const deliveryId = validateDeliveryAccepted(event, 4)
-    if (deliveryId !== undefined
-      && event.seq >= artifact.inheritedEventCount
-      && deliveryId !== artifact.header.id) {
-      throw new SessionFormatError('current-generation delivery marker names the wrong Session')
-    }
-    if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
-      const fact = nativeCatalogFact(event.data)
-      const id = fact['childId'] as string
-      if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
-      ids.add(id)
-      // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
-      if (fact['name'] === undefined) continue
-      const name = fact['name'] as string
-      if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
-      names.add(name)
-    }
+  const relationships = new Relationships(artifact, knownEventTypes)
+  let relationshipFailure: unknown
+  let relationshipFailed = false
+  return {
+    accept(event: SessionFormatEvent): void {
+      if (!relationshipFailed) {
+        try {
+          relationships.accept(event)
+        } catch (error: unknown) {
+          relationshipFailure = error
+          relationshipFailed = true
+        }
+      }
+      if (!knownEventTypes.has(event.type)) return
+      assertV4DeveloperData(event)
+      assertV4MessageSources(event)
+      const deliveryId = validateDeliveryAccepted(event, 4)
+      if (deliveryId !== undefined
+        && event.seq >= artifact.inheritedEventCount
+        && deliveryId !== artifact.header.id) {
+        throw new SessionFormatError('current-generation delivery marker names the wrong Session')
+      }
+      if (event.type === 'subagent/catalog' && event.seq >= artifact.inheritedEventCount) {
+        const fact = nativeCatalogFact(event.data)
+        const id = fact['childId'] as string
+        if (ids.has(id)) throw new SessionFormatError(`duplicate catalog child ${id}`)
+        ids.add(id)
+        // Sibling names are unique by construction, so a log that repeats one makes name lookup ambiguous.
+        if (fact['name'] === undefined) return
+        const name = fact['name'] as string
+        if (names.has(name)) throw new SessionFormatError(`duplicate catalog child name ${name}`)
+        names.add(name)
+      }
+    },
+    finish(): void {
+      if (relationshipFailed) throw relationshipFailure
+    },
   }
-  assertV4LifecycleRelationships(artifact, knownEventTypes)
 }
 
 /**
