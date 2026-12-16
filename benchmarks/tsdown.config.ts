@@ -66,6 +66,13 @@ export default defineConfig([
   },
   {
     ...shared,
+    entry: { 'subprocess-lifecycle.worker': 'subprocess-lifecycle/subprocess-lifecycle.worker.ts' },
+    outDir: '.dsh-build/subprocess-lifecycle',
+    clean: true,
+    tsconfig: 'tsconfig.host.json',
+  },
+  {
+    ...shared,
     entry: {
       'conversation-fold.worker': 'conversation-fold/conversation-fold.worker.client.ts',
     },

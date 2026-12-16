@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-16-host-synchronous-stalls.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/architecture/2026-12-16-host-synchronous-stalls.md
+/agent-note-watchers-and-long-lived-resources-outside-agent-async-contexts-and-byte-bounded-live-tool-results:
+  en: 0e101860dbfe1e23
+  zh: 1091ada586e17058
+/agent-note-watchers-and-long-lived-resources-outside-agent-async-contexts-and-byte-bounded-live-tool-results/problem:
+  en: ebea198bdf8ece02
+  zh: 21bda70248941a91
+/agent-note-watchers-and-long-lived-resources-outside-agent-async-contexts-and-byte-bounded-live-tool-results/decision:
+  en: c0b5ad063676e8ed
+  zh: a0447de28d565e1d
+/agent-note-watchers-and-long-lived-resources-outside-agent-async-contexts-and-byte-bounded-live-tool-results/alternatives-considered:
+  en: e28cfab12cc8b3ae
+  zh: b8429b7ca4b5b341
+/agent-note-watchers-and-long-lived-resources-outside-agent-async-contexts-and-byte-bounded-live-tool-results/consequences:
+  en: 2493718c991e55a3
+  zh: 03e3aa3a22fc54d9
