@@ -69,12 +69,13 @@ async function finish(handle: SubprocessHandle) {
 async function waitForFile(path: string, timeoutMs = 5_000): Promise<string> {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
+    let content = ''
     try {
-      const content = await readFile(path, 'utf8')
-      if (content.trim().length > 0) return content.trim()
-    } catch {
+      content = await readFile(path, 'utf8')
+    } catch (_error) {
       // The child has not written the file yet.
     }
+    if (content.trim().length > 0) return content.trim()
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   throw new Error(`file ${path} was not written`)
@@ -176,7 +177,7 @@ suite('worker-backed collected-output spawn', () => {
     let pid: number | undefined
     try {
       pid = Number(await waitForFile(pidFile, 300))
-    } catch {
+    } catch (_error) {
       // The child was killed before writing its pid file.
     }
     if (pid !== undefined && Number.isSafeInteger(pid) && pid > 0) await waitGone(pid, 1_000)

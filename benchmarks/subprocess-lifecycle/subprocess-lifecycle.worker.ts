@@ -107,7 +107,7 @@ try {
   await ctx.fiber.dispose()
 } finally {
   for (const child of busy) {
-    try { child.kill('SIGKILL') } catch { /* Load process already exited. */ }
+    try { child.kill('SIGKILL') } catch (_error) { /* Load process already exited. */ }
   }
   await ctx.fiber.dispose().catch(() => {})
 }

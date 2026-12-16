@@ -71,7 +71,7 @@ suite('subprocess-local through a real cordis.yml Loader composition', () => {
       await ctx.fiber.dispose()
       const pid = pidHolder.value
       if (pid !== undefined) {
-        try { process.kill(pid, 'SIGKILL') } catch { /* Descendant already exited. */ }
+        try { process.kill(pid, 'SIGKILL') } catch (_error) { /* Descendant already exited. */ }
       }
       await rm(root, { recursive: true, force: true })
     })
@@ -99,7 +99,7 @@ suite('subprocess-local through a real cordis.yml Loader composition', () => {
       await ctx.fiber.dispose().catch(() => {})
       const pid = pidHolder.value
       if (pid !== undefined) {
-        try { process.kill(pid, 'SIGKILL') } catch { /* Already killed by disposal. */ }
+        try { process.kill(pid, 'SIGKILL') } catch (_error) { /* Already killed by disposal. */ }
       }
       await rm(root, { recursive: true, force: true })
     })
