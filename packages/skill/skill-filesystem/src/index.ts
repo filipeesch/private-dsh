@@ -13,6 +13,7 @@ import { access, lstat, readdir, readFile, realpath, stat } from 'node:fs/promis
 import { unwatchFile, watchFile, type Stats } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
+import type { AgentRegistry } from '@deepseek-ai/dsh-agent'
 import chokidar from 'chokidar'
 import z from '@deepseek-ai/schemastery'
 import type Schema from '@deepseek-ai/schemastery'
@@ -460,14 +461,25 @@ class SkillWatchManager {
     return undefined
   }
 
+  /**
+   * Start watcher-owned resources without the initiating Agent in their async
+   * context so a long-lived watcher never retains the Agent and its Session.
+   */
+  private withoutInitiator<T>(operation: () => T): T {
+    const agents: AgentRegistry | undefined = this.ctx.get('agents')
+    return agents === undefined ? operation() : agents.withoutInitiator(operation)
+  }
+
   private openAncestorWatcher(state: RootWatchState, mode: Extract<RootWatchMode, { kind: 'ancestor' }>): WatchHandle {
     const listener = (_current: Stats, _previous: Stats): void => {
       void this.handleAncestorWatchEvent(state, mode)
     }
-    watchFile(mode.nextPath, {
-      persistent: false,
-      interval: this.config.pollIntervalMs,
-    }, listener)
+    this.withoutInitiator(() => {
+      watchFile(mode.nextPath, {
+        persistent: false,
+        interval: this.config.pollIntervalMs,
+      }, listener)
+    })
     return {
       mode,
       close() {
@@ -496,7 +508,7 @@ class SkillWatchManager {
   }
 
   private async openRootWatcher(state: RootWatchState, mode: Extract<RootWatchMode, { kind: 'root' }>): Promise<WatchHandle> {
-    const watcher = chokidar.watch(mode.anchor, {
+    const watcher = this.withoutInitiator(() => chokidar.watch(mode.anchor, {
       // Chokidar owns late native fs.watch errors only for persistent watchers;
       // this provider's effect explicitly closes every handle at teardown.
       persistent: true,
@@ -510,7 +522,7 @@ class SkillWatchManager {
       },
       usePolling: this.config.usePolling,
       interval: this.config.pollIntervalMs,
-    })
+    }))
     let ready = false
     const readiness = Promise.withResolvers<undefined>()
     const signal = this.lifecycle.signal
