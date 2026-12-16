@@ -150,7 +150,7 @@ describe('worker spawn through a real cordis.yml Loader composition with bash-lo
       dispose: async () => { await realPool.dispose() },
     }
     const runtime = ctx.subprocess as InstanceType<typeof LocalSubprocessRuntime>
-    runtime.internals = { workerPool: observed }
+    runtime.internals = { platform: 'darwin', workerPool: observed }
     const stdio = { stdin: 'ignore' as const, stdout: { maxBytes: 64_000 }, stderr: { maxBytes: 64_000 } }
     const first = ctx.subprocess.spawn({
       argv: ['bash', '-c', 'sleep 5 & echo hi'],
