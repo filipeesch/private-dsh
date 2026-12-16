@@ -2,7 +2,7 @@ import { type MessageId, createMessage } from '@deepseek-ai/dsh-llm'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
-import { appendFile, mkdtemp, mkdir, open, rm, readFile, writeFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
+import { appendFile, mkdtemp, mkdir, open, rename, rm, readFile, writeFile, readdir, stat, symlink, utimes } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
@@ -51,6 +51,12 @@ const listingProbe = vi.hoisted(() => ({
   inFlight: 0,
   maxInFlight: 0,
   failures: new Map<string, Error>(),
+}))
+
+const lookupTally = vi.hoisted(() => ({
+  enabled: false,
+  readdir: 0,
+  open: 0,
 }))
 
 const readTally = vi.hoisted(() => ({
@@ -121,7 +127,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         finished?.()
       }
     }) as typeof actual.readFile,
+    open: async (...args: Parameters<typeof actual.open>) => {
+      if (lookupTally.enabled) lookupTally.open += 1
+      return actual.open(...args)
+    },
     readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      if (lookupTally.enabled) lookupTally.readdir += 1
       if (listingProbe.active) return probeListingRead(String(args[0]), () => actual.readdir(...args))
       if (String(args[0]) === readdirFailure.path && readdirFailure.error !== undefined) {
         throw readdirFailure.error
@@ -314,6 +325,9 @@ afterEach(async () => {
   statRace.mode = 'settle'
   readTally.bySuffix.clear()
   readTally.enabled = false
+  lookupTally.enabled = false
+  lookupTally.readdir = 0
+  lookupTally.open = 0
   const pausedReadDone = pausedRead.active ? pausedRead.done : undefined
   readFailure.path = undefined
   readFailure.error = undefined
@@ -2729,14 +2743,18 @@ describe('JsonlSessionPersistence: edge cases', () => {
     await expect(ctx.sessionPersistence.list()).rejects.toThrow(/unsupported flat-file layout/)
   })
 
-  it('rejects a compressed obsolete flat-file artifact during targeted lookup', async () => {
+  it('rejects a compressed obsolete flat-file artifact during the first targeted lookup', async () => {
     const m = meta('legacy-compressed-flat', '/legacy')
     const project = projectDir(root, m.cwd)
-    expect(await ctx.sessionPersistence.list()).toEqual([])
     await mkdir(project, { recursive: true })
     await writeFile(join(project, `${encodeSegment(m.id)}.jsonl.zstd`), 'legacy')
-
-    await expect(ctx.sessionPersistence.open(m.id, 'read')).rejects.toThrow(/unsupported flat-file layout/)
+    const fresh = new Context()
+    await fresh.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    try {
+      await expect(fresh.sessionPersistence.open(m.id, 'read')).rejects.toThrow(/unsupported flat-file layout/)
+    } finally {
+      await fresh.fiber.dispose()
+    }
   })
 
   it('list skips empty and non-header session logs (metadata-only read)', async () => {
@@ -2871,11 +2889,17 @@ describe('JsonlSessionPersistence: edge cases', () => {
   })
 
   it('per-id lookup surfaces non-ENOENT storage errors', async () => {
-    const blocker = join(root, 'not-a-directory')
-    await writeFile(blocker, 'x')
-    const backend = ctx.sessionPersistence as unknown as { exists(path: string): Promise<boolean> }
-
-    await expect(backend.exists(join(blocker, 'child.jsonl'))).rejects.toThrow(/ENOTDIR/)
+    const failure = Object.assign(new Error('lookup directory denied'), { code: 'EACCES' })
+    readdirFailure.path = root
+    readdirFailure.error = failure
+    try {
+      const backend = ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+      await expect(backend.resolveCurrentLog(brandString<SessionId>('lookup-fault')))
+        .rejects.toBe(failure)
+    } finally {
+      readdirFailure.path = undefined
+      readdirFailure.error = undefined
+    }
   })
 
   it('a project-directory storage fault surfaces at the first materializing write', async () => {
@@ -2988,5 +3012,142 @@ describe('JsonlSessionPersistence listing concurrency', () => {
     await expect(listingCtx.sessionPersistence.list()).rejects.toBe(laterSessionFailure)
     listingProbe.failures.set(earlierSession, earlierSessionFailure)
     await expect(listingCtx.sessionPersistence.list()).rejects.toBe(earlierSessionFailure)
+  })
+})
+
+describe('JsonlSessionPersistence: session locator cache', () => {
+  let locatorRoot: string
+  let locatorCtx: Context
+  const locatorPersistence = (ctx: Context = locatorCtx): SessionPersistence & JsonlHandleStorage =>
+    ctx.sessionPersistence as SessionPersistence & JsonlHandleStorage
+
+  beforeEach(async () => {
+    locatorRoot = await mkdtemp(join(tmpdir(), 'dsh-jsonl-locator-'))
+    locatorCtx = new Context()
+    await locatorCtx.plugin(JsonlSessionPersistence, { root: locatorRoot, compression: 'none' })
+  })
+
+  afterEach(async () => {
+    await locatorCtx.fiber.dispose()
+    await rm(locatorRoot, { recursive: true, force: true })
+  })
+
+  function countLookup<T>(operation: () => Promise<T>): Promise<{ result: T; readdir: number; open: number }> {
+    lookupTally.enabled = true
+    lookupTally.readdir = 0
+    lookupTally.open = 0
+    return operation().then((result) => {
+      lookupTally.enabled = false
+      return { result, readdir: lookupTally.readdir, open: lookupTally.open }
+    }, (error: unknown) => {
+      lookupTally.enabled = false
+      throw error
+    })
+  }
+
+  it('reuses a cached project directory with one directory listing in a 160-project root', async () => {
+    const m = meta('cached-session', '/project-80')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    for (let index = 0; index < 160; index += 1) {
+      await mkdir(projectDir(locatorRoot, `/project-${index}`), { recursive: true })
+    }
+    const path = rawLogPath(locatorRoot, m.cwd, m.id)
+    await expect(locatorPersistence().resolveCurrentLog(m.id)).resolves.toBe(path)
+    const second = await countLookup(() => locatorPersistence().resolveCurrentLog(m.id))
+    expect(second.result).toBe(path)
+    expect(second.readdir).toBeLessThanOrEqual(1)
+    expect(second.open).toBe(0)
+  })
+
+  it('fills the cache from list()', async () => {
+    const m = meta('listed-session', '/listed-project')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    await locatorPersistence().list()
+    const lookup = await countLookup(() => locatorPersistence().resolveCurrentLog(m.id))
+    expect(lookup.result).toBe(rawLogPath(locatorRoot, m.cwd, m.id))
+    expect(lookup.readdir).toBeLessThanOrEqual(1)
+    expect(lookup.open).toBe(0)
+  })
+
+  it('falls back to a full scan when a cached session directory moved', async () => {
+    const m = meta('moved-session', '/move-from')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    await expect(locatorPersistence().resolveCurrentLog(m.id)).resolves.toBe(rawLogPath(locatorRoot, m.cwd, m.id))
+    await mkdir(projectDir(locatorRoot, '/move-to'), { recursive: true })
+    await rename(sessionDir(locatorRoot, m.cwd, m.id), sessionDir(locatorRoot, '/move-to', m.id))
+    const movedPath = rawLogPath(locatorRoot, '/move-to', m.id)
+    await expect(locatorPersistence().resolveCurrentLog(m.id)).resolves.toBe(movedPath)
+    const lookup = await countLookup(() => locatorPersistence().resolveCurrentLog(m.id))
+    expect(lookup.result).toBe(movedPath)
+    expect(lookup.readdir).toBeLessThanOrEqual(1)
+    expect(lookup.open).toBe(0)
+  })
+
+  it('reports a duplicate id found by a full scan', async () => {
+    const m = meta('duplicate-session', '/dup-a')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    const original = await readFile(rawLogPath(locatorRoot, m.cwd, m.id))
+    await mkdir(sessionDir(locatorRoot, '/dup-b', m.id), { recursive: true })
+    await writeFile(rawLogPath(locatorRoot, '/dup-b', m.id), original)
+    await expect(locatorPersistence().resolveCurrentLog(m.id))
+      .rejects.toThrow('duplicate JSONL session id "duplicate-session" appears in multiple project directories')
+  })
+
+  it('honors an abort signal during a cached hit and during a full scan', async () => {
+    const m = meta('abort-session', '/abort-project')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    await locatorPersistence().resolveCurrentLog(m.id)
+    const cachedReason = new Error('cached lookup cancelled')
+    await expect(locatorPersistence().resolveCurrentLog(m.id, AbortSignal.abort(cachedReason)))
+      .rejects.toBe(cachedReason)
+
+    const scanReason = new Error('scan lookup cancelled')
+    const controller = new AbortController()
+    listingProbe.active = true
+    listingProbe.delayMs = 10
+    try {
+      const pending = locatorPersistence().resolveCurrentLog(brandString<SessionId>('never-seen'), controller.signal)
+      await new Promise(resolve => setTimeout(resolve, 0))
+      controller.abort(scanReason)
+      await expect(pending).rejects.toBe(scanReason)
+    } finally {
+      listingProbe.active = false
+      listingProbe.delayMs = 0
+      listingProbe.inFlight = 0
+      listingProbe.maxInFlight = 0
+      listingProbe.failures.clear()
+    }
+  })
+
+  it('bounds the locator cache by evicting the oldest entry', async () => {
+    const internals = locatorPersistence() as never as {
+      sessionDirCache: Map<SessionId, string>
+      rememberSessionDir(id: SessionId, projectDirPath: string): void
+    }
+    internals.sessionDirCache.clear()
+    for (let index = 0; index < 1024; index += 1) {
+      internals.sessionDirCache.set(brandString<SessionId>(`cached-${index}`), `/project-${index}`)
+    }
+    internals.rememberSessionDir(brandString<SessionId>('cached-last'), '/project-last')
+    expect(internals.sessionDirCache.size).toBe(1024)
+    expect(internals.sessionDirCache.has(brandString<SessionId>('cached-0'))).toBe(false)
+    expect(internals.sessionDirCache.has(brandString<SessionId>('cached-last'))).toBe(true)
+  })
+
+  it('refuses a legacy flat artifact in another project before stat or path lookup', async () => {
+    const m = meta('valid-other', '/valid-project')
+    await writeLog(locatorPersistence(), m, oneTurnLog())
+    const legacy = meta('legacy-any', '/legacy-project')
+    await mkdir(projectDir(locatorRoot, legacy.cwd), { recursive: true })
+    await writeFile(join(projectDir(locatorRoot, legacy.cwd), `${encodeSegment(legacy.id)}.jsonl`), 'legacy\n')
+    const fresh = new Context()
+    await fresh.plugin(JsonlSessionPersistence, { root: locatorRoot, compression: 'none' })
+    try {
+      await expect(fresh.sessionPersistence.stat(m.id)).rejects.toThrow(/unsupported flat-file layout/)
+      await expect(locatorPersistence(fresh).resolveCurrentLog(m.id)).rejects.toThrow(/unsupported flat-file layout/)
+      await expect(fresh.sessionPersistence.open(m.id, 'read')).rejects.toThrow(/unsupported flat-file layout/)
+    } finally {
+      await fresh.fiber.dispose()
+    }
   })
 })

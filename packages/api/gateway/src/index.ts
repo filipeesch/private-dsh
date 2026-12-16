@@ -261,6 +261,7 @@ export class TypertGatewayService extends Service implements TypertGateway {
             heartbeatIntervalMs: resolved.websocketHeartbeatIntervalMs,
             streamInboxBytes: resolved.streamInboxBytes,
             compression: resolved.websocketCompression === 'deflate',
+            logger: ctx.logger,
           },
         )
         webCtx.effect(function* () {

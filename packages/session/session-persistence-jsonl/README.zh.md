@@ -48,7 +48,7 @@ kind: "package-reference"
 | `compression` | `'zstd'` | 物理编码：`'zstd'` 带校验和帧，或 `'none'` 换行分隔 UTF-8 文本 |
 | `listConcurrency` | `3` | 同时进行的目录、header 与 stat 读取上限，由该后端所有并发的列举共用 |
 | `readSliceBudgetMs` | `8` | 冷读取在让出事件循环前允许的最长同步工作时间 |
-| `workerReadThresholdBytes` | `4194304` | 当前代际 Zstandard 日志超过该压缩大小阈值后在 worker 线程中解码与解析 |
+| `workerReadThresholdBytes` | `1048576` | 当前代际 Zstandard 日志超过该压缩大小阈值后在 worker 线程中解码与解析 |
 | `workerBatchEvents` | `500` | 每次 worker 批次传输的已解析事件行数上限 |
 
 实时事件的写入批处理不是配置：批处理窗口是该 seam 在每个写句柄内部的调度策略。冷读取会把解码、校验、采纳与冻结切片到 `readSliceBudgetMs`；当挂载了可选的 `ctx.workerPool` 且当前 Zstandard 产物达到 `workerReadThresholdBytes` 时，池中的 worker 解码帧并按 `workerBatchEvents` 批解析事件行，主线程保留共享的扫描器、校验与撕裂帧恢复。worker 启动失败会记录本地警告并回退到切片路径；首批之后的失败会让读取失败，不返回部分日志。
@@ -73,7 +73,7 @@ kind: "package-reference"
       session.v3.jsonl           # released v3/current, raw root; later versions use vN
 ```
 
-会话 id 在使用前被单射转义为一个安全路径段（无遍历、无冲突）。规范化 cwd 让项目目录保持可读、便于导航；规范化相同的 cwd 字符串共享项目目录，而会话 id 仍选择不同会话目录。运行时操作选择数值最高的规范 generation，格式拒绝诊断会点名该绝对路径，让操作者能找到构建拒绝解读的原始日志。
+会话 id 在使用前被单射转义为一个安全路径段（无遍历、无冲突）。规范化 cwd 让项目目录保持可读、便于导航；规范化相同的 cwd 字符串共享项目目录，而会话 id 仍选择不同会话目录。运行时操作选择数值最高的规范 generation，格式拒绝诊断会点名该绝对路径，让操作者能找到构建拒绝解读的原始日志。后端维护一个有界的 Session-id 到项目目录缓存，由 `list()` 与完整扫描填充；命中缓存的 id 只需一次目录列举，任何未命中都会回退到刷新缓存的完整扫描。重复 id 检测是完整扫描的属性。每进程一次的根编码检查仍会在定位任何 Session 之前拒绝任意项目中的旧扁平文件产物。
 
 ### 持久性与崩溃语义
 

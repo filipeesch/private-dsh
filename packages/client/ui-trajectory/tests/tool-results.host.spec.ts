@@ -19,10 +19,11 @@ async function setup(value: JsonValue = { answer: 42 }, config: Partial<Config> 
   const feature = ctx.plugin(SessionToolResults, config)
   await feature
   const results = ctx.get('sessionToolResults') as SessionToolResults
+  let currentValue = value
   ctx.effect(() => ctx.tools.register(defineTool({
     name: 'value', description: 'Return a structured value.', parameters: {},
     output: { schema: { type: 'json' }, render: () => [{ type: 'text', text: 'rendered' }] },
-    execute: async () => value,
+    execute: async () => currentValue,
   })))
   await mountAgentLoopTestHarness(ctx)
   let agent!: Agent
@@ -30,25 +31,29 @@ async function setup(value: JsonValue = { answer: 42 }, config: Partial<Config> 
     agent = await inner.agentLoop.create(brandString<SessionId>('live-values'))
   } })
   await owner
-  const events: SessionEvent[] = []
-  ctx.on('session/event', (session, event) => { if (session === agent.session) events.push(event) }, { global: true })
+  const events: Array<{ sessionId: SessionId; event: SessionEvent }> = []
+  ctx.on('session/event', (session, event) => {
+    if (session === agent.session || event.type === 'tool/result') events.push({ sessionId: session.id, event })
+  }, { global: true })
   let call = 0
-  async function execute() {
+  async function executeOn(target: Agent) {
     await ctx.tools.execute({
-      agent, signal: new AbortController().signal, log: { turn: 1, step: 1 },
+      agent: target, signal: new AbortController().signal, log: { turn: 1, step: 1 },
       calls: [{ type: 'tool-call', id: brandString<ToolCallId>(`value-call-${call++}`), name: 'value', arguments: '{}' }],
     })
-    const event = events.findLast(event => event.type === 'tool/result')
-    if (event === undefined) throw new Error('tool result missing')
-    return event
+    const record = events.findLast(entry => entry.event.type === 'tool/result' && entry.sessionId === target.session.id)
+    if (record === undefined) throw new Error('tool result missing')
+    return record.event
   }
+  const execute = () => executeOn(agent)
+  const setValue = (next: JsonValue): void => { currentValue = next }
   function watch(seq: number, sessionId = agent.session.id) {
     const abort = new AbortController()
     const iterator = results.watch({ sessionId, seq }, abort.signal)[Symbol.asyncIterator]()
     onTestFinished(async () => { abort.abort(); await iterator.return?.() })
     return iterator
   }
-  return { ctx, results, feature, agent, owner, execute, watch }
+  return { ctx, results, feature, agent, owner, execute, executeOn, setValue, watch }
 }
 
 it.each([null, false, 0, '', { answer: 42 }])('retains final live value %j without adding it to the journal', async (value) => {
@@ -58,10 +63,15 @@ it.each([null, false, 0, '', { answer: 42 }])('retains final live value %j witho
   expect((await watch(event.seq).next()).value).toEqual({ available: true, value })
 })
 
-it('defaults to 1000 results and rejects invalid count limits', () => {
-  expect(SessionToolResults.Config({}).maxResultsPerSession).toBe(1000)
-  for (const maxResultsPerSession of [0, -1, 1.5, Infinity]) {
-    expect(() => SessionToolResults.Config({ maxResultsPerSession })).toThrow()
+it('defaults to 1000 results with byte bounds and rejects invalid limits', () => {
+  const defaults = SessionToolResults.Config({})
+  expect(defaults.maxResultsPerSession).toBe(1000)
+  expect(defaults.maxBytesPerSession).toBe(8 * 1024 * 1024)
+  expect(defaults.maxBytesTotal).toBe(48 * 1024 * 1024)
+  for (const field of ['maxResultsPerSession', 'maxBytesPerSession', 'maxBytesTotal'] as const) {
+    for (const bad of [0, -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => SessionToolResults.Config({ [field]: bad })).toThrow()
+    }
   }
 })
 
@@ -251,4 +261,109 @@ it('discards pending PTC values if the Session unloads before its result is comm
     name: 'value', arguments: {}, content: [{ type: 'text', text: 'rendered' }], isError: false,
   })
   expect((await watch(committed.seq).next()).value).toEqual({ available: false })
+})
+it('evicts the oldest result when the per-Session byte bound is exceeded and notifies followers', async () => {
+  const { execute, watch } = await setup({ answer: 42 }, { maxBytesPerSession: 26, maxBytesTotal: 1024 })
+  const first = await execute()
+  const observer = watch(first.seq)
+  expect((await observer.next()).value).toEqual({ available: true, value: { answer: 42 } })
+  const evicted = observer.next()
+  await execute()
+  const third = await execute()
+  expect((await evicted).value).toEqual({ available: false })
+  expect((await watch(first.seq).next()).value).toEqual({ available: false })
+  expect((await watch(third.seq).next()).value).toEqual({ available: true, value: { answer: 42 } })
+})
+
+it('retains a result exactly at the Session byte bound', async () => {
+  const { execute, setValue, watch } = await setup(null, { maxBytesPerSession: 13, maxBytesTotal: 1024 })
+  const tiny = await execute()
+  expect((await watch(tiny.seq).next()).value).toEqual({ available: true, value: null })
+  setValue({ answer: 42 })
+  const exact = await execute()
+  expect((await watch(tiny.seq).next()).value).toEqual({ available: false })
+  expect((await watch(exact.seq).next()).value).toEqual({ available: true, value: { answer: 42 } })
+})
+
+it('skips a result over the Session byte bound without disturbing other results', async () => {
+  const { execute, setValue, watch } = await setup(null, { maxBytesPerSession: 12, maxBytesTotal: 1024 })
+  const tiny = await execute()
+  setValue({ answer: 42 })
+  const oversized = await execute()
+  expect((await watch(tiny.seq).next()).value).toEqual({ available: true, value: null })
+  expect((await watch(oversized.seq).next()).value).toEqual({ available: false })
+})
+
+it('measures multibyte values as UTF-8 JSON bytes', async () => {
+  const payload = '€'.repeat(1000)
+  const rejected = await setup(payload, { maxBytesPerSession: 3001, maxBytesTotal: 1024 * 1024 })
+  const rejectedEvent = await rejected.execute()
+  expect((await rejected.watch(rejectedEvent.seq).next()).value).toEqual({ available: false })
+
+  const accepted = await setup(payload, { maxBytesPerSession: 3002, maxBytesTotal: 1024 * 1024 })
+  const acceptedEvent = await accepted.execute()
+  expect((await accepted.watch(acceptedEvent.seq).next()).value).toEqual({ available: true, value: payload })
+})
+
+it('evicts the globally oldest result across Sessions when the global byte bound is exceeded', async () => {
+  const { ctx, execute, executeOn, watch } = await setup({ answer: 42 }, { maxBytesPerSession: 100, maxBytesTotal: 30 })
+  const first = await execute()
+  const other = await ctx.agentLoop.create(brandString<SessionId>('global-other'))
+  const second = await executeOn(other)
+  const third = await ctx.agentLoop.create(brandString<SessionId>('global-third'))
+  const thirdEvent = await executeOn(third)
+  expect((await watch(first.seq).next()).value).toEqual({ available: false })
+  expect((await watch(second.seq, other.id).next()).value).toEqual({ available: true, value: { answer: 42 } })
+  expect((await watch(thirdEvent.seq, third.id).next()).value).toEqual({ available: true, value: { answer: 42 } })
+})
+
+it('releases freed bytes on Session disposal so later results are not evicted for them', async () => {
+  const { ctx, owner, execute, executeOn, watch } = await setup({ answer: 42 }, { maxBytesPerSession: 100, maxBytesTotal: 30 })
+  const first = await execute()
+  const observer = watch(first.seq)
+  expect((await observer.next()).value).toEqual({ available: true, value: { answer: 42 } })
+  const removed = observer.next()
+  await owner.dispose()
+  expect((await removed).value).toEqual({ available: false })
+  const other = await ctx.agentLoop.create(brandString<SessionId>('after-disposal'))
+  const second = await executeOn(other)
+  const third = await executeOn(other)
+  expect((await watch(second.seq, other.id).next()).value).toEqual({ available: true, value: { answer: 42 } })
+  expect((await watch(third.seq, other.id).next()).value).toEqual({ available: true, value: { answer: 42 } })
+})
+
+it('releases retained bytes on service disposal', async () => {
+  const { ctx, feature, agent, execute } = await setup({ answer: 42 }, { maxBytesPerSession: 100, maxBytesTotal: 30 })
+  await execute()
+  await feature.dispose()
+  await ctx.plugin(SessionToolResults, { maxResultsPerSession: 1000, maxBytesPerSession: 100, maxBytesTotal: 30 })
+  const remounted = ctx.get('sessionToolResults') as SessionToolResults
+  const first = await execute()
+  const second = await execute()
+  const abort = new AbortController()
+  const firstObserver = remounted.watch({ sessionId: agent.id, seq: first.seq }, abort.signal)[Symbol.asyncIterator]()
+  const secondObserver = remounted.watch({ sessionId: agent.id, seq: second.seq }, abort.signal)[Symbol.asyncIterator]()
+  onTestFinished(async () => {
+    abort.abort()
+    await firstObserver.return?.()
+    await secondObserver.return?.()
+  })
+  expect((await firstObserver.next()).value).toEqual({ available: true, value: { answer: 42 } })
+  expect((await secondObserver.next()).value).toEqual({ available: true, value: { answer: 42 } })
+})
+
+it('does not double-count bytes when a pending PTC result is re-keyed to its event sequence', async () => {
+  const { ctx, agent, execute, watch } = await setup({ answer: 42 }, { maxBytesPerSession: 26, maxBytesTotal: 1024 })
+  const callId = brandString<ToolCallId>('bytes:ptc:1')
+  await ctx.tools.execute({
+    agent, signal: new AbortController().signal,
+    calls: [{ type: 'tool-call', id: callId, name: 'value', arguments: '{}' }],
+  })
+  const event = agent.session.append('tool/ptc-dispatch', {
+    rootCallId: brandString<ToolCallId>('bytes'), parentCallId: brandString<ToolCallId>('bytes'), subCallId: callId,
+    name: 'value', arguments: {}, content: [{ type: 'text', text: 'rendered' }], isError: false,
+  })
+  const later = await execute()
+  expect((await watch(event.seq).next()).value).toEqual({ available: true, value: { answer: 42 } })
+  expect((await watch(later.seq).next()).value).toEqual({ available: true, value: { answer: 42 } })
 })

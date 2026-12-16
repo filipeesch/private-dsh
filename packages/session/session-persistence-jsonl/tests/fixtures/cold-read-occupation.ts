@@ -6,11 +6,15 @@ import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
+import WorkerPoolService from '@deepseek-ai/dsh-worker-pool'
 
-const [root, id] = process.argv.slice(2)
-if (root === undefined || id === undefined) throw new Error('usage: cold-read-occupation.ts <root> <sessionId>')
+const [root, id, mode] = process.argv.slice(2)
+if (root === undefined || id === undefined) throw new Error('usage: cold-read-occupation.ts <root> <sessionId> [worker]')
 const ctx = new Context()
-await ctx.plugin(JsonlSessionPersistence, { root, readSliceBudgetMs: 8 })
+if (mode === 'worker') await ctx.plugin(WorkerPoolService)
+await ctx.plugin(JsonlSessionPersistence, mode === 'worker'
+  ? { root, readSliceBudgetMs: 8, workerReadThresholdBytes: 1, workerBatchEvents: 50 }
+  : { root, readSliceBudgetMs: 8, workerReadThresholdBytes: 1_000_000_000 })
 
 // Measure the longest synchronous main-thread CPU segment between yields in
 // addition to timer drift, so host CPU contention does not masquerade as a

@@ -9,8 +9,7 @@
  */
 
 import { type ChildProcess, type SpawnOptions, spawn, spawnSync } from 'node:child_process'
-import type { Readable } from 'node:stream'
-import { setTimeout as sleepMs } from 'node:timers/promises'
+import { PassThrough, type Readable } from 'node:stream'
 import { scrubbedParentEnv, SubprocessError } from '@deepseek-ai/dsh-subprocess'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type {
@@ -25,6 +24,8 @@ import { waitWithAbort } from './managed-owner.ts'
 import { controlEnvironment, controlPipe } from './control-spawn.ts'
 import { SUBPROCESS_CONTROL_FD } from '@deepseek-ai/dsh-subprocess/control'
 import { linuxProcessGroupLiveMember } from './process-inspector.ts'
+import { ExitSweeper } from './exit-sweeper.ts'
+import type { SpawnWorkerItem, SpawnWorkerRequest } from './spawn-worker.ts'
 import { OutputCollector, prepareManagedProcessBinding, type SpillFailureReporter } from './output.ts'
 
 type SpawnProcess = (
@@ -67,7 +68,32 @@ export interface SpawnInternals {
   platform?: NodeJS.Platform
   /** Linux process-group live-member probe (defaults to `/proc` inspection); receives the member PID it last returned. */
   linuxProcessGroupLiveMember?: (processGroupId: number, knownMember: number | undefined) => number | false | undefined
+  /** Shared exit sweeper owned by the subprocess provider; bare callers get a per-spawn sweeper. */
+  sweeper?: ExitSweeper
+  /** Optional worker pool instance used for collected-output POSIX fallback spawns. */
+  workerPool?: SpawnWorkerStream | undefined
+  /** Reports one worker-spawn fallback warning; the provider latches it per provider. */
+  onWorkerFallback?: ((reason: string) => void) | undefined
+  /**
+   * Claim the provider's single spawn worker for one spawn. Returns undefined
+   * when the worker is already occupied by a still-running child, so the caller
+   * launches on the main thread instead of queueing behind that child.
+   */
+  acquireWorker?: (() => (() => void) | undefined) | undefined
 }
+
+/** Structural view of one worker pool handled by this provider. */
+export interface SpawnWorkerStream {
+  /** Run one iterable handler on a worker and yield bounded batches. */
+  stream<Item>(
+    handler: string,
+    input: unknown,
+    options?: { readonly signal?: AbortSignal; readonly batchSize?: number },
+  ): AsyncIterable<readonly Item[]>
+  /** Terminate this pool's workers. */
+  dispose?(): Promise<void>
+}
+
 
 /**
  * Local-only synchronous final termination used by the owning service during
@@ -77,16 +103,6 @@ export interface SpawnInternals {
 export interface LocalSubprocessHandle extends SubprocessHandle {
   /** Force-terminate the current tree synchronously without starting timers or waits. */
   terminateForHostExit(): void
-}
-
-/**
- * Liveness-poll cadence for tree-exit waits. The timer stays ref'd: an
- * awaited teardown must keep the event loop alive until the tree really
- * exits, or the parent can exit while claiming quiescence and orphan the
- * survivors it promised to reap.
- */
-function sleepTick(): Promise<void> {
-  return sleepMs(15)
 }
 
 /**
@@ -202,6 +218,68 @@ function directChildResult(child: ChildProcess): Promise<SubprocessOutcome> {
   })
 }
 
+function observeDirect(direct: Promise<SubprocessOutcome>): { settled: Promise<void>; isSettled: () => boolean } {
+  let isSettled = false
+  const settled = new Promise<void>((resolve) => {
+    const settle = (): void => {
+      isSettled = true
+      resolve()
+    }
+    void direct.then(settle, settle)
+  })
+  return { settled, isSettled: () => isSettled }
+}
+
+function probeGroup(
+  platform: NodeJS.Platform,
+  pid: number,
+  linuxGroupLiveMember: (processGroupId: number, knownMember: number | undefined) => number | false | undefined,
+  liveMember: { value: number | undefined },
+  fallback: () => boolean,
+): boolean {
+  try {
+    process.kill(-pid, 0)
+    if (platform === 'linux') {
+      const member = linuxGroupLiveMember(pid, liveMember.value)
+      if (member === false) return false
+      if (member !== undefined) liveMember.value = member
+    }
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return false
+    /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
+    if (code === 'EPERM') return true
+    return fallback()
+    /* v8 ignore stop */
+  }
+}
+
+function ownerWaitForExit(
+  state: { stopped: boolean },
+  directSettlement: Promise<void>,
+  alive: () => boolean,
+  sweeper: ExitSweeper,
+): () => Promise<void> {
+  let observation: Promise<void> | undefined
+  return async () => {
+    /* v8 ignore next -- bindManagedProcess memoizes this owner wait; the guard only
+       protects direct internal re-entry after signal() observed absence. */
+    if (state.stopped) return
+    observation ??= (async () => {
+      await directSettlement
+      if (state.stopped) return
+      if (!alive()) {
+        state.stopped = true
+        return
+      }
+      await sweeper.observe(alive)
+      state.stopped = true
+    })()
+    await observation
+  }
+}
+
 function fallbackOwner(
   platform: NodeJS.Platform,
   pid: number | undefined,
@@ -209,58 +287,36 @@ function fallbackOwner(
   taskkill: (pid: number) => void,
   linuxGroupLiveMember: (processGroupId: number, knownMember: number | undefined) => number | false | undefined,
   direct: Promise<SubprocessOutcome>,
+  sweeper: ExitSweeper,
 ): BoundProcessOwner {
-  let stopped = false
-  let directSettled = false
-  let observation: Promise<void> | undefined
-  let liveMember: number | undefined
-  void direct.then(
-    () => { directSettled = true },
-    () => { directSettled = true },
-  )
+  const state = { stopped: false }
+  const directExit = observeDirect(direct)
+  const liveMember: { value: number | undefined } = { value: undefined }
 
   const alive = (): boolean => {
-    if (stopped || pid === undefined) return false
+    if (state.stopped || pid === undefined) return false
     if (platform === 'win32') return child.exitCode === null && child.signalCode === null
-    try {
-      process.kill(-pid, 0)
-      if (directSettled && platform === 'linux') {
-        const member = linuxGroupLiveMember(pid, liveMember)
-        if (member === false) return false
-        if (member !== undefined) liveMember = member
-      }
-      return true
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ESRCH') return false
-      /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
-      if (code === 'EPERM') return true
-      return child.exitCode === null && child.signalCode === null
-      /* v8 ignore stop */
-    }
+    // A live leader guarantees its process group exists; probing before the
+    // direct child settles only occupies the main thread.
+    if (!directExit.isSettled()) return true
+    return probeGroup(platform, pid, linuxGroupLiveMember, liveMember, () => child.exitCode === null && child.signalCode === null)
   }
 
   return {
     signal: (signal) => {
       if (!alive()) {
-        stopped = true
+        state.stopped = true
+        sweeper.sweepNow()
         return
       }
       signalTree(platform, pid, signal, child, taskkill)
+      sweeper.sweepNow()
     },
-    waitForExit: async () => {
-      /* v8 ignore next -- bindManagedProcess memoizes this owner wait; the guard only
-         protects direct internal re-entry after signal() observed absence. */
-      if (stopped) return
-      observation ??= (async () => {
-        while (alive()) await sleepTick()
-        stopped = true
-      })()
-      await observation
-    },
+    waitForExit: ownerWaitForExit(state, directExit.settled, alive, sweeper),
     terminateForHostExit: () => {
-      if (stopped) return
+      if (state.stopped) return
       signalTree(platform, pid, 'SIGKILL', child, taskkill)
+      sweeper.sweepNow()
     },
   }
 }
@@ -453,6 +509,316 @@ export function bindManagedProcess(
   }
 }
 
+interface WorkerOwner extends BoundProcessOwner {
+  setPid(pid: number): void
+}
+
+function workerOwner(
+  platform: NodeJS.Platform,
+  sweeper: ExitSweeper,
+  direct: Promise<SubprocessOutcome>,
+  linuxGroupLiveMember: (processGroupId: number, knownMember: number | undefined) => number | false | undefined,
+): WorkerOwner {
+  const state = { stopped: false }
+  const directExit = observeDirect(direct)
+  const liveMember: { value: number | undefined } = { value: undefined }
+  let pid: number | undefined
+  let pendingSignal: 'SIGTERM' | 'SIGKILL' | undefined
+  const alive = (): boolean => {
+    if (state.stopped) return false
+    if (pid === undefined) return !directExit.isSettled()
+    if (!directExit.isSettled()) return true
+    return probeGroup(platform, pid, linuxGroupLiveMember, liveMember, () => !directExit.isSettled())
+  }
+  const send = (signal: 'SIGTERM' | 'SIGKILL'): void => {
+    if (pid === undefined) {
+      if (pendingSignal !== 'SIGKILL') pendingSignal = signal
+      return
+    }
+    killGroup(pid, signal)
+  }
+  return {
+    setPid(nextPid: number): void {
+      if (pid !== undefined) return
+      pid = nextPid
+      if (pendingSignal !== undefined) {
+        const signal = pendingSignal
+        pendingSignal = undefined
+        killGroup(pid, signal)
+      }
+    },
+    signal: (signal) => {
+      if (state.stopped) return
+      if (pid === undefined) {
+        send(signal)
+        return
+      }
+      if (!alive()) {
+        state.stopped = true
+        sweeper.sweepNow()
+        return
+      }
+      send(signal)
+      sweeper.sweepNow()
+    },
+    waitForExit: ownerWaitForExit(state, directExit.settled, alive, sweeper),
+    terminateForHostExit: () => {
+      if (state.stopped) return
+      if (pid === undefined) {
+        // The worker reports the pid through its stream. A synchronous host
+        // exit can outrun that item, so this pending kill is delivered only if
+        // setPid runs before the process exits; otherwise that narrow window
+        // can leave the just-started child outside exit-time cleanup.
+        pendingSignal = 'SIGKILL'
+        return
+      }
+      killGroup(pid, 'SIGKILL')
+      sweeper.sweepNow()
+    },
+  }
+}
+
+function isCollectMode(mode: SubprocessOutputMode): boolean {
+  return mode !== 'pipe' && mode !== 'inherit'
+}
+
+/** Whether one POSIX fallback spawn can run in the worker thread. */
+function eligibleForWorkerSpawn(spec: SubprocessSpawnSpec, platform: NodeJS.Platform): boolean {
+  if (platform === 'win32') return false
+  if (spec.stdio.control === 'pipe') return false
+  if (spec.stdio.stdin !== 'ignore' && typeof spec.stdio.stdin !== 'object') return false
+  return isCollectMode(spec.stdio.stdout) && isCollectMode(spec.stdio.stderr)
+}
+
+/**
+ * Start one collected-output POSIX fallback child through the spawn worker.
+ * The worker streams startup, output chunks, and exit; the crossing spec's
+ * handle keeps collection, spill, termination, grace, and abort on the main
+ * thread. A worker that cannot start falls back to a main-thread spawn once.
+ */
+function spawnWorkerSubprocess(
+  spec: SubprocessSpawnSpec,
+  internals: SpawnInternals,
+  binding: ReturnType<typeof prepareManagedProcessBinding>,
+  platform: NodeJS.Platform,
+  sweeper: ExitSweeper,
+): LocalSubprocessHandle {
+  const stdout = new PassThrough()
+  const stderr = new PassThrough()
+  const direct = Promise.withResolvers<SubprocessOutcome>()
+  const owner = workerOwner(
+    platform,
+    sweeper,
+    direct.promise,
+    internals.linuxProcessGroupLiveMember ?? linuxProcessGroupLiveMember,
+  )
+  const handle = bindManagedProcess(spec, {
+    stdin: null,
+    stdout,
+    stderr,
+    direct: direct.promise,
+    owner,
+  }, binding)
+  const [program, ...args] = spec.argv
+  const env = controlEnvironment(childEnv(spec.env), spec.stdio.control)
+  const request: SpawnWorkerRequest = {
+    program: program as string,
+    args,
+    cwd: spec.cwd,
+    env,
+    ...typeof spec.stdio.stdin === 'object' ? { stdin: spec.stdio.stdin.data } : {},
+  }
+  const pool = internals.workerPool
+  if (pool === undefined) {
+    internals.onWorkerFallback?.('worker pool service is not mounted')
+    startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env)
+    return handle
+  }
+  const release = internals.acquireWorker?.()
+  if (internals.acquireWorker !== undefined && release === undefined) {
+    // The single worker is streaming a still-running child (for example a
+    // background job). Running this spawn on the main thread avoids waiting
+    // behind that child for the worker slot.
+    startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env)
+    return handle
+  }
+  let released = false
+  const releaseLease = (): void => {
+    if (release === undefined || released) return
+    released = true
+    release()
+  }
+  const workerAbort = new AbortController()
+  let workerStreamActive = true
+  const releaseOnSettle = (): void => {
+    if (workerStreamActive) workerAbort.abort()
+    releaseLease()
+  }
+  void handle.done.then(releaseOnSettle, releaseOnSettle)
+  void runWorkerSpawn(
+    spec, internals, platform, owner, stdout, stderr, direct, pool, request, env,
+    workerAbort.signal,
+    () => { workerStreamActive = false },
+  ).catch((error: unknown) => {
+    stdout.destroy()
+    stderr.destroy()
+    direct.reject(error)
+  }).finally(() => {
+    workerStreamActive = false
+    releaseLease()
+  })
+  return handle
+}
+
+interface AbortBeforeStart {
+  aborted: boolean
+  reason: unknown
+}
+
+async function runWorkerSpawn(
+  spec: SubprocessSpawnSpec,
+  internals: SpawnInternals,
+  platform: NodeJS.Platform,
+  owner: WorkerOwner,
+  stdout: PassThrough,
+  stderr: PassThrough,
+  direct: PromiseWithResolvers<SubprocessOutcome>,
+  pool: SpawnWorkerStream,
+  request: SpawnWorkerRequest,
+  env: NodeJS.ProcessEnv,
+  workerSignal: AbortSignal,
+  onStreamEnded: () => void,
+): Promise<void> {
+  let started = false
+  const state = { settled: false }
+  const abortBeforeStart: AbortBeforeStart = { aborted: false, reason: undefined }
+  const onAbort = (): void => {
+    if (!started) {
+      abortBeforeStart.aborted = true
+      abortBeforeStart.reason = spec.signal?.reason
+    }
+  }
+  spec.signal?.addEventListener('abort', onAbort, { once: true })
+  const detachAbort = (): void => { spec.signal?.removeEventListener('abort', onAbort) }
+  const endStreams = (): void => {
+    if (!stdout.destroyed && !stdout.writableEnded) stdout.end()
+    if (!stderr.destroyed && !stderr.writableEnded) stderr.end()
+  }
+  const finishDirect = (settle: () => void): void => {
+    if (state.settled) return
+    state.settled = true
+    detachAbort()
+    settle()
+  }
+  const rejectDirect = (error: unknown): void => {
+    finishDirect(() => { direct.reject(error) })
+    endStreams()
+  }
+  try {
+    for await (const batch of pool.stream<SpawnWorkerItem>('spawnProcess', request, { batchSize: 1, signal: workerSignal })) {
+      for (const item of batch) {
+        switch (item.kind) {
+          case 'started':
+            started = true
+            owner.setPid(item.pid)
+            if (abortBeforeStart.aborted) owner.signal('SIGKILL')
+            break
+          case 'stdout':
+            if (!stdout.destroyed) stdout.write(Buffer.from(item.data))
+            break
+          case 'stderr':
+            if (!stderr.destroyed) stderr.write(Buffer.from(item.data))
+            break
+          case 'exit':
+            if (abortBeforeStart.aborted) {
+              // Preserve the exact cancellation reason once no child survives.
+              rejectDirect(abortBeforeStart.reason)
+            } else {
+              const outcome = { exitCode: item.exitCode, signal: item.signal }
+              finishDirect(() => { direct.resolve(outcome) })
+            }
+            break
+        }
+      }
+    }
+  } catch (error: unknown) {
+    if (state.settled) {
+      endStreams()
+      return
+    }
+    if (!started && abortBeforeStart.aborted) {
+      rejectDirect(abortBeforeStart.reason)
+      return
+    }
+    if (!started) {
+      detachAbort()
+      const reason = error instanceof Error ? error.message : String(error)
+      internals.onWorkerFallback?.(reason)
+      startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env, () => { state.settled = true })
+      return
+    }
+    rejectDirect(error)
+    return
+  } finally {
+    onStreamEnded()
+  }
+  if (!state.settled) {
+    if (abortBeforeStart.aborted) {
+      rejectDirect(abortBeforeStart.reason)
+    } else if (!started) {
+      detachAbort()
+      internals.onWorkerFallback?.('spawn worker ended without reporting its child')
+      startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env, () => { state.settled = true })
+    } else {
+      rejectDirect(new Error('spawn worker ended without reporting an exit'))
+    }
+    return
+  }
+  endStreams()
+}
+
+function startMainThreadFallback(
+  spec: SubprocessSpawnSpec,
+  internals: SpawnInternals,
+  platform: NodeJS.Platform,
+  owner: WorkerOwner,
+  stdout: PassThrough,
+  stderr: PassThrough,
+  direct: PromiseWithResolvers<SubprocessOutcome>,
+  env: NodeJS.ProcessEnv,
+  markSettled: () => void = () => {},
+): void {
+  const [program, ...args] = spec.argv
+  const child = (internals.spawn ?? spawn)(program as string, args, {
+    cwd: spec.cwd,
+    env,
+    stdio: [
+      spec.stdio.stdin === 'ignore' ? 'ignore' : 'pipe',
+      spec.stdio.stdout === 'inherit' ? 'inherit' : 'pipe',
+      spec.stdio.stderr === 'inherit' ? 'inherit' : 'pipe',
+    ],
+    detached: platform !== 'win32',
+    windowsHide: platform === 'win32',
+  })
+  if (child.pid !== undefined) owner.setPid(child.pid)
+  child.stdout?.pipe(stdout)
+  child.stderr?.pipe(stderr)
+  if (typeof spec.stdio.stdin === 'object' && child.stdin !== null) {
+    child.stdin.on('error', () => { /* stdin write is best-effort; outcome rides on exit/output. */ })
+    child.stdin.end(spec.stdio.stdin.data)
+  }
+  const outcome = directChildResult(child)
+  outcome.then((result) => {
+    markSettled()
+    direct.resolve(result)
+  }, (error: unknown) => {
+    markSettled()
+    stdout.destroy()
+    stderr.destroy()
+    direct.reject(error)
+  })
+}
+
 /**
  * Spawn one detached PGID/taskkill fallback and bind the common lifecycle.
  * @param spec - fully resolved argv, cwd, stdio, grace, cancellation, environment.
@@ -462,6 +828,13 @@ export function bindManagedProcess(
 export function spawnSubprocess(spec: SubprocessSpawnSpec, internals: SpawnInternals = {}): LocalSubprocessHandle {
   const binding = prepareManagedProcessBinding(internals)
   const platform = internals.platform ?? process.platform
+  const sweeper = internals.sweeper ?? new ExitSweeper()
+  if (eligibleForWorkerSpawn(spec, platform)) {
+    if (internals.workerPool !== undefined) {
+      return spawnWorkerSubprocess(spec, internals, binding, platform, sweeper)
+    }
+    internals.onWorkerFallback?.('worker pool service is not mounted')
+  }
   const [program, ...args] = spec.argv
   const stdio: import('node:child_process').StdioOptions = [
     spec.stdio.stdin === 'ignore' ? 'ignore' : 'pipe',
@@ -488,6 +861,7 @@ export function spawnSubprocess(spec: SubprocessSpawnSpec, internals: SpawnInter
     internals.taskkill ?? taskkillProcessTree,
     internals.linuxProcessGroupLiveMember ?? linuxProcessGroupLiveMember,
     direct,
+    sweeper,
   )
   return bindManagedProcess(spec, {
     stdin: child.stdin,

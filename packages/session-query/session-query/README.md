@@ -59,7 +59,7 @@ The inherited knobs are set through the mounted backend's config:
 | `readWindowMax` | `50` | Maximum `before`/`after` raw events accepted by `readEvent` |
 | `persistedReadConcurrency` | `4` | Concurrent persisted-log reads in one batch title read |
 | `preparedSessionCacheSize` | `5` | Cold prepared-Session observations retained for reuse across `observeSession` reads |
-| `preparedSessionCacheBytes` | `268435456` | Estimated decoded event bytes retained by that cache; compressed artifact bytes are multiplied by 4, and a backend that reports no stored size counts as 0 bytes, so only `preparedSessionCacheSize` bounds it |
+| `preparedSessionCacheBytes` | `67108864` | Estimated decoded event bytes retained by that cache; compressed artifact bytes are multiplied by 4, and a backend that reports no stored size counts as 0 bytes, so only `preparedSessionCacheSize` bounds it |
 
 ### Failures and recovery
 

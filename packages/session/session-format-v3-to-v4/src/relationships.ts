@@ -49,20 +49,34 @@ interface Compaction {
 }
 
 /** One native artifact's lifecycle state; no state survives between reads. */
-class Relationships {
+export class Relationships {
+  /** Current open turn coordinate, or null outside a turn. */
   turn: number | null = null
+  /** Current open step coordinate, or null outside a step. */
   step: number | null = null
+  /** Next expected turn coordinate. */
   nextTurn = 1
+  /** Next expected step coordinate. */
   nextStep = 1
+  /** Provider named by the current request header. */
   provider: SessionFormatJsonValue | undefined
+  /** Current surface event sequence numbers in order. */
   surface: number[] = []
+  /** Sequence of the protected leading system message. */
   protectedHead: number | undefined
+  /** Currently open compaction state. */
   compaction: Compaction | undefined
+  /** Advertised tool calls awaiting their result. */
   readonly tools = new Map<string, ToolState>()
+  /** PTC sub-call dispatches and their settlement state. */
   readonly dispatches = new Map<string, { data: SessionFormatJsonObject; settled: boolean }>()
+  /** Scheduled retry records in acceptance order. */
   readonly retries: SessionFormatJsonObject[] = []
+  /** Retry attempts already reported as started. */
   readonly startedRetries = new Set<string>()
+  /** Command identifiers that have run. */
   readonly commands = new Set<string>()
+  /** Compaction starts orphaned by a seed end. */
   readonly orphanCompactions = new Set<number>()
 
   constructor(readonly artifact: SessionFormatArtifact, readonly knownEventTypes: ReadonlySet<string>) {
@@ -78,21 +92,39 @@ class Relationships {
     }
   }
 
+  /**
+   * Reject an event that is outside an open turn.
+   * @param type - event type named in the failure.
+   */
   requireTurn(type: string): void {
     if (this.turn === null) throw new SessionFormatError(`${type} is outside an open turn`)
   }
 
+  /**
+   * Reject an event that does not match the open turn and step.
+   * @param event - event being checked.
+   * @param data - validated event payload.
+   */
   requireStep(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     if (this.turn === null || this.step === null || data['turn'] !== this.turn || data['step'] !== this.step) {
       throw new SessionFormatError(`${event.type} does not match an open turn and step`)
     }
   }
 
+  /**
+   * Reject unresolved tool calls and clear the tool set.
+   * @param type - event type that closes the tool window.
+   */
   closeTools(type: string): void {
     if (this.tools.size !== 0) throw new SessionFormatError(`${type} leaves unresolved tool call ${String(this.tools.keys().next().value)}`)
     this.tools.clear()
   }
 
+  /**
+   * Validate a developer message and its tool additions against its header.
+   * @param event - developer message event.
+   * @param data - validated event payload.
+   */
   developer(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     if (data['headerSeq'] === undefined) return
     const headerSeq = earlier(data['headerSeq'], event.seq, 'developer/message headerSeq')
@@ -121,6 +153,10 @@ class Relationships {
     }
   }
 
+  /**
+   * Apply one surface event and validate its replacement range and protected head.
+   * @param event - surface event to apply.
+   */
   foldSurface(event: SessionFormatEvent): void {
     if (!SURFACE_TYPES.has(event.type)) return
     if (event.type === 'system/message' && this.surface.length > 0 && this.protectedHead === undefined) {
@@ -145,6 +181,11 @@ class Relationships {
     this.surface.splice(first, removed.length, event.seq)
   }
 
+  /**
+   * Validate a tool advertisement, call, or result event.
+   * @param event - tool lifecycle event.
+   * @param data - validated event payload.
+   */
   tool(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     if (event.type === 'tool/result' && event['surfaceOp'] !== 'append') {
       this.requireTurn(event.type)
@@ -179,6 +220,11 @@ class Relationships {
     }
   }
 
+  /**
+   * Validate one PTC dispatch start or settlement event.
+   * @param event - dispatch event.
+   * @param data - validated event payload.
+   */
   dispatch(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     this.requireTurn(event.type)
     const id = text(data['subCallId'], 'PTC subCallId')
@@ -199,6 +245,11 @@ class Relationships {
     existing.settled = true
   }
 
+  /**
+   * Validate one scheduled or started retry event.
+   * @param event - retry event.
+   * @param data - validated event payload.
+   */
   retry(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     const id = text(data['retryId'], 'retryId')
     const attempt = sessionFormatCount(data['retry'], 'retry')
@@ -223,6 +274,11 @@ class Relationships {
     this.retries.push(data)
   }
 
+  /**
+   * Validate compaction start, summary, end, and prune events.
+   * @param event - compaction event.
+   * @param data - validated event payload.
+   */
   compact(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     if (event.type === 'compaction/prune' || event.type === 'compaction/summary') this.span(event, data)
     if (event.type === 'compaction/prune') return
@@ -245,6 +301,12 @@ class Relationships {
     }
   }
 
+  /**
+   * Return the matching open compaction or reject the event.
+   * @param data - validated event payload naming the compaction.
+   * @param subject - event type named in the failure.
+   * @returns the matching open compaction state.
+   */
   compactionOwner(data: SessionFormatJsonObject, subject: string): Compaction {
     if (this.compaction === undefined || this.compaction.id !== data['compactionId'] || this.compaction.command !== data['sourceCommandId']) {
       throw new SessionFormatError(`${subject} has no matching compaction/start`)
@@ -252,17 +314,35 @@ class Relationships {
     return this.compaction
   }
 
+  /**
+   * Validate a compaction shadowed range and sequence list against the surface.
+   * @param event - compaction summary or prune event.
+   * @param data - validated event payload.
+   */
   span(event: SessionFormatEvent, data: SessionFormatJsonObject): void {
     const range = record(data['shadowedRange'], 'compaction shadowedRange')
     const start = this.surface.indexOf(earlier(range['start'], event.seq, 'compaction range start'))
     const end = this.surface.indexOf(earlier(range['end'], event.seq, 'compaction range end'))
     const seqs = array(data['shadowedSeqs'], 'compaction shadowedSeqs')
-    if (start < 0 || end < start || !isDeepStrictEqual(this.surface.slice(start, end + 1), seqs)) {
+    let matches = start >= 0 && end >= start && seqs.length === end - start + 1
+    if (matches) {
+      for (let offset = 0; offset < seqs.length; offset += 1) {
+        if (seqs[offset] !== this.surface[start + offset]) {
+          matches = false
+          break
+        }
+      }
+    }
+    if (!matches) {
       throw new SessionFormatError(`${event.type} shadowedSeqs do not name an exact current surface span`)
     }
     if (this.protectedHead !== undefined && seqs.includes(this.protectedHead)) throw new SessionFormatError('compaction cannot shadow the protected system head')
   }
 
+  /**
+   * Accept one event through the artifact relationship checks.
+   * @param event - artifact event to validate.
+   */
   accept(event: SessionFormatEvent): void {
     if (!this.knownEventTypes.has(event.type) || !RELATIONSHIP_TYPES.has(event.type)) return
     const data = record(event.data, event.type)
@@ -372,14 +452,4 @@ function titleSources(
     || content.length !== 1 || !isSessionFormatJsonObject(block) || block['type'] !== 'text') {
     throw new SessionFormatError('session/title-llm-request messages do not represent messageSeqs')
   }
-}
-
-/**
- * Validate native V4 lifecycle and ownership facts without rewriting any event.
- * @param artifact - artifact whose V4 envelopes and messages have been admitted.
- * @param knownEventTypes - installed event types whose payloads this reader interprets.
- */
-export function assertV4LifecycleRelationships(artifact: SessionFormatArtifact, knownEventTypes: ReadonlySet<string>): void {
-  const state = new Relationships(artifact, knownEventTypes)
-  for (const event of artifact.events) state.accept(event)
 }

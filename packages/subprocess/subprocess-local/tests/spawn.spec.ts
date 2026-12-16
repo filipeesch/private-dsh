@@ -1219,7 +1219,7 @@ describe('coverage seams', () => {
     const realKill = process.kill.bind(process)
     let rootPid: number | undefined
     const killSpy = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
-      if (typeof target === 'number' && target < 0) {
+      if (typeof target === 'number' && target < 0 && signal === 0) {
         rootPid ??= -target
         throw Object.assign(new Error('simulated absent group'), { code: 'ESRCH' })
       }
@@ -1227,9 +1227,7 @@ describe('coverage seams', () => {
     })
     try {
       running.terminate()
-      await new Promise(resolve => setTimeout(resolve, 20))
-      if (rootPid === undefined) throw new Error('fallback owner did not probe its private process group')
-      realKill(rootPid, 'SIGKILL')
+      await vi.waitFor(() => { expect(rootPid).toBeDefined() })
       await running.done
       await expect(running.waitForExit()).resolves.toBe(true)
     } finally {
@@ -1249,12 +1247,14 @@ describe('coverage seams', () => {
       return realKill(target, signal)
     })
     try {
-      await expect(running.waitForExit(AbortSignal.timeout(20))).resolves.toBe(false)
+      // The group is only probed after its leader settles; EPERM then keeps it live.
+      running.terminate()
+      await vi.waitFor(() => { expect(rootPid).toBeDefined() })
+      await expect(running.waitForExit(AbortSignal.timeout(30))).resolves.toBe(false)
+      killSpy.mockRestore()
+      await expect(running.waitForExit()).resolves.toBe(true)
     } finally {
       killSpy.mockRestore()
-      if (rootPid === undefined) throw new Error('fallback owner did not probe its private process group')
-      realKill(-rootPid, 'SIGKILL')
-      await running.done
     }
   })
 

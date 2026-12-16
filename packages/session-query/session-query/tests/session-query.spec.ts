@@ -20,6 +20,7 @@ import type {
   SessionPersistenceSnapshot,
 } from '@deepseek-ai/dsh-session-persistence'
 import SessionQueryEngine, {
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES,
   SESSION_QUERY_DEFAULT_PERSISTED_INSPECT_CONCURRENCY,
   type SessionEventSurface,
   type SessionQueryErrorCode,
@@ -1302,6 +1303,7 @@ describe('session-query exact reads', () => {
       .rejects.toThrow(expectCode('SESSION_QUERY_INVALID_SURFACE'))
     await persistence.dispose()
 
+    expect(SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_BYTES).toBe(67_108_864)
     const direct = new Context()
     await direct.plugin(SessionStore)
     expect(new TestSessionQueryEngine(direct)).toBeInstanceOf(SessionQueryEngine)

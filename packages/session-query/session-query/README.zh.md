@@ -59,7 +59,7 @@ kind: "package-reference"
 | `readWindowMax` | `50` | `readEvent` 接受的 `before`/`after` 原始事件数上限 |
 | `persistedReadConcurrency` | `4` | 一次批量标题读取中的并发持久化日志读取数 |
 | `preparedSessionCacheSize` | `5` | 为跨 `observeSession` 读取复用而保留的冷 prepared-Session 观察数 |
-| `preparedSessionCacheBytes` | `268435456` | 该缓存保留的估计解码事件字节数；压缩产物字节数乘以 4，未报告存储大小的后端按 0 字节计，只受 `preparedSessionCacheSize` 限制 |
+| `preparedSessionCacheBytes` | `67108864` | 该缓存保留的估计解码事件字节数；压缩产物字节数乘以 4，未报告存储大小的后端按 0 字节计，只受 `preparedSessionCacheSize` 限制 |
 
 ### 失败与恢复
 

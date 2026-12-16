@@ -48,7 +48,7 @@ Choose this backend when consumers benefit from one artifact per session — nav
 | `compression` | `'zstd'` | Physical encoding: `'zstd'` checksummed frames, or `'none'` newline-delimited UTF-8 text |
 | `listConcurrency` | `3` | Maximum directory, header, and stat reads in flight, shared by every concurrent listing of this backend |
 | `readSliceBudgetMs` | `8` | Maximum synchronous work before a cold read yields to the event loop |
-| `workerReadThresholdBytes` | `4194304` | Compressed-size threshold above which a current-generation Zstandard log is decoded and parsed in a worker thread |
+| `workerReadThresholdBytes` | `1048576` | Compressed-size threshold above which a current-generation Zstandard log is decoded and parsed in a worker thread |
 | `workerBatchEvents` | `500` | Maximum parsed event rows transferred per worker batch |
 
 Live-event write batching is not configuration: the batching window is the seam's internal scheduling policy inside each write handle. Cold reads slice decoding, validation, adoption, and freezing to `readSliceBudgetMs`; when an optional `ctx.workerPool` is mounted and a current Zstandard artifact reaches `workerReadThresholdBytes`, a pool worker decodes frames and parses rows into `workerBatchEvents` batches while the main thread retains the shared scanner, validation, and torn-frame recovery. A worker start failure logs a local warning and falls back to the sliced path; a failure after the first batch fails the read without returning a partial log.
@@ -73,7 +73,7 @@ Each session gets a session-owned directory under a readable project directory. 
       session.v3.jsonl           # released v3/current, raw root; later versions use vN
 ```
 
-Session ids are injectively escaped to one safe path segment before use (no traversal, no collision). The normalized cwd keeps the project directory readable for navigation; cwd strings that normalize alike share a project directory while session ids still select distinct session directories. Runtime operations select the numerically highest canonical generation, and format-refusal diagnostics name that absolute path so an operator can find the raw log a build refused to interpret.
+Session ids are injectively escaped to one safe path segment before use (no traversal, no collision). The normalized cwd keeps the project directory readable for navigation; cwd strings that normalize alike share a project directory while session ids still select distinct session directories. Runtime operations select the numerically highest canonical generation, and format-refusal diagnostics name that absolute path so an operator can find the raw log a build refused to interpret. The backend keeps a bounded Session-id to project-directory cache, filled by `list()` and full scans; a cached id is located with one directory listing, and any miss falls back to a full scan that refreshes the cache. Duplicate-id detection is a property of full scans. The once-per-process root encoding check still refuses a legacy flat-file artifact in any project before any Session is located.
 
 ### Durability and crash semantics
 

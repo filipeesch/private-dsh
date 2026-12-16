@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for README.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write benchmarks/subprocess-lifecycle/README.md
+/subprocess-lifecycle-benchmark:
+  en: 4424117846a1b87d
+  zh: db3a972b3dfb4b79
+/subprocess-lifecycle-benchmark/summary:
+  en: b7079a9635412e89
+  zh: c1bc4117434a24fc
+/subprocess-lifecycle-benchmark/workload-and-budgets:
+  en: bde260a6ba8ef815
+  zh: fe05a401b3e08539
+/subprocess-lifecycle-benchmark/running:
+  en: 4f04ca5fba936d98
+  zh: fb120134dd55fb2f
+/subprocess-lifecycle-benchmark/model-experience:
+  en: f8a79752c699c130
+  zh: 2e2b0106c57bdce3

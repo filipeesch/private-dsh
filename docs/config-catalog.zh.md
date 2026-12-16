@@ -677,13 +677,17 @@ export type ThemePreference = typeof THEME_PREFERENCES[number]
 ## `@deepseek-ai/dsh-client-ui-trajectory`
 
 - `inject`: `sessions` · `typert`
-- `source`: [`packages/client/ui-trajectory/src/index.ts:25`](../packages/client/ui-trajectory/src/index.ts)
+- `source`: [`packages/client/ui-trajectory/src/index.ts:34`](../packages/client/ui-trajectory/src/index.ts)
 
 ```ts config-catalog
-/** Count limit for each live Session's transient tool results. */
+/** Retained result bounds for each live Session and globally. */
 export interface Config {
   /** Maximum retained results per Session, including values awaiting a result event. */
   maxResultsPerSession: number
+  /** Maximum UTF-8 JSON bytes retained per Session. */
+  maxBytesPerSession: number
+  /** Maximum UTF-8 JSON bytes retained across all Sessions. */
+  maxBytesTotal: number
 }
 ```
 <!-- END GENERATED config-catalog:@deepseek-ai/dsh-client-ui-trajectory -->
@@ -3033,7 +3037,7 @@ export type SessionLogCompressionLevel = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
 
 ## `@deepseek-ai/dsh-session-persistence-jsonl`
 
-- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:92`](../packages/session/session-persistence-jsonl/src/index.ts)
+- `source`: [`packages/session/session-persistence-jsonl/src/index.ts:98`](../packages/session/session-persistence-jsonl/src/index.ts)
 
 ```ts config-catalog
 /** Plugin config for the JSONL backend's root, physical encoding, and listing concurrency. */
@@ -3062,7 +3066,7 @@ export interface Config {
   /**
    * Compressed-size threshold, in bytes, above which a current-generation
    * Zstandard log is decoded and parsed in a worker thread. Must be a positive
-   * safe integer; defaults to 4194304.
+   * safe integer; defaults to 1048576.
    */
   workerReadThresholdBytes?: number
   /**
@@ -3143,7 +3147,7 @@ export interface Config extends SessionQueryConfig {
   /**
    * Maximum estimated decoded bytes the inherited prepared-Session cache retains.
    * A backend that reports no stored size counts as 0 bytes and is bounded only by
-   * `preparedSessionCacheSize`. Defaults to 268435456.
+   * `preparedSessionCacheSize`. Defaults to 67108864.
    */
   preparedSessionCacheBytes?: number
 }
@@ -3278,7 +3282,7 @@ export interface Config {
 ## `@deepseek-ai/dsh-skill-filesystem`
 
 - `inject`: `skills`
-- `source`: [`packages/skill/skill-filesystem/src/index.ts:49`](../packages/skill/skill-filesystem/src/index.ts)
+- `source`: [`packages/skill/skill-filesystem/src/index.ts:50`](../packages/skill/skill-filesystem/src/index.ts)
 
 ```ts config-catalog
 /** Local filesystem skill provider configuration. */
