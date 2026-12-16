@@ -29,7 +29,7 @@ kind: "package-reference"
 
 ### 挂载提供方
 
-在与消费方相同的组合中加载本提供方。它没有任何配置字段：每项选择都随 spawn 请求到达，因此随部署变化的决策留在调用方的配置里。 `terminalEnvironment()` 在 POSIX 读取非空的 `SHELL`，缺失时使用账户登录 shell；在 Windows 读取非空的 `ComSpec`。空值会被省略，由消费者选择平台回退。
+在与消费方相同的组合中加载本提供方。它唯一的配置字段是 `spawnWorkers`（正整数，默认 2），即启动收集输出子进程的 worker 线程数；其余每项选择都随 spawn 请求到达，因此随部署变化的决策留在调用方的配置里。 `terminalEnvironment()` 在 POSIX 读取非空的 `SHELL`，缺失时使用账户登录 shell；在 Windows 读取非空的 `ComSpec`。空值会被省略，由消费者选择平台回退。
 
 ```yaml
 - name: '@deepseek-ai/dsh-subprocess-local'
@@ -106,7 +106,7 @@ Linux 普通进程和终端进程即使在 bootstrap 消费启动请求前被取
 
 ### 主流程
 
-一次 spawn 会同步校验最终 argv、cwd 与环境，在用户命令可能运行前选择 containment，并在目标身份保持私有的情况下返回句柄。Linux 普通命令与终端启动使用私有的一次性请求；scope 内的 bootstrap 会恢复目标 cwd 与环境、解析可执行文件、清除 fd 0 至 fd 2 及可选控制 fd 7 的 close-on-exec 标记，再以原始 argv 进入 libc `execve()`。Windows 普通命令会隔离 runner 的 fd 0 至 fd 2、把 fd 3 留给 IPC，并用 fd 4 至 fd 6 承载 target stdio，在请求控制时还使用 fd 7；runner 把这些 CRT 描述符解析成 OS handle，以 suspended 状态创建 target，将其加入 Job、恢复运行，再关闭自身的标准流载体及可选 fd-7 载体。`done` 会在 direct command 及其 stdio 屏障结算后完成，`waitForExit()` 则分别等待所选 scope、Job、进程组或已观察会话变空。在 leader 仍存活时不会对 fallback 进程组做信号探测；leader 结算后该组加入 Provider 级共享扫描器，每次扫描探测全部待定组，下一次扫描按 `max(15 ms, 19 x lastSweepDuration)` 调度，新结算的组最迟在结算后 250 ms 内被观察到。终止、Provider 销毁与宿主退出收尾会触发立即扫描。对 stdin 为忽略或批量数据、无控制管道且收集输出的 POSIX fallback spawn，`posix_spawn` 在单 worker 池中运行，并流式报告启动、输出块与退出；收集、spill、终止、宽限、abort 与宿主退出收尾仍留在主线程；worker 无法启动时以每个 Provider 生命周期一次的警告回退到主线程启动；当唯一的 worker 已在流式报告一个仍在运行的子进程时，后续 spawn 会直接在主线程启动而不是排队等待；管道或继承流、控制管道与 Windows containment 仍留在主线程。 Linux 仅清除为子进程新建的标准流管道上的 `O_NONBLOCK`，继承的标准流及 PTY 保留原有文件状态标志。
+一次 spawn 会同步校验最终 argv、cwd 与环境，在用户命令可能运行前选择 containment，并在目标身份保持私有的情况下返回句柄。Linux 普通命令与终端启动使用私有的一次性请求；scope 内的 bootstrap 会恢复目标 cwd 与环境、解析可执行文件、清除 fd 0 至 fd 2 及可选控制 fd 7 的 close-on-exec 标记，再以原始 argv 进入 libc `execve()`。Windows 普通命令会隔离 runner 的 fd 0 至 fd 2、把 fd 3 留给 IPC，并用 fd 4 至 fd 6 承载 target stdio，在请求控制时还使用 fd 7；runner 把这些 CRT 描述符解析成 OS handle，以 suspended 状态创建 target，将其加入 Job、恢复运行，再关闭自身的标准流载体及可选 fd-7 载体。`done` 会在 direct command 及其 stdio 屏障结算后完成，`waitForExit()` 则分别等待所选 scope、Job、进程组或已观察会话变空。在 leader 仍存活时不会对 fallback 进程组做信号探测；leader 结算后该组加入 Provider 级共享扫描器，每次扫描探测全部待定组，下一次扫描按 `max(15 ms, 19 x lastSweepDuration)` 调度，新结算的组最迟在结算后 250 ms 内被观察到。终止、Provider 销毁与宿主退出收尾会触发立即扫描。对 stdin 为忽略或批量数据、无控制管道且收集输出的 POSIX fallback spawn，`posix_spawn` 在含 `spawnWorkers` 个 worker 的池中运行，并流式报告启动、输出块与退出；收集、spill、终止、宽限、abort 与宿主退出收尾仍留在主线程；worker 无法启动时以每个 Provider 生命周期一次的警告回退到主线程启动；当所有 worker 都已在流式报告仍在运行的子进程时，后续 spawn 会直接在主线程启动而不是排队等待。经 worker 启动的命令不受 worker 池调用超时限制：其生命周期由 spawn 请求的 abort 信号、`graceMs` 与调用方的超时决定。由 Provider 发起的停止会先向进程组发信号，并等待组长退出报告后才释放流，因此创建组长的 worker 会回收它；子进程仍存活时流失败会终止该进程组，但创建它的 worker 线程已被终止或崩溃时，组长会保持 defunct 直到宿主退出，因为只有创建线程能回收它；此时 `waitForExit()` 不会 resolve，Provider 的释放会等到关闭期限（macOS 会把只剩僵尸进程的进程组报告为仍存在）；管道或继承流、控制管道与 Windows containment 仍留在主线程。 Linux 仅清除为子进程新建的标准流管道上的 `O_NONBLOCK`，继承的标准流及 PTY 保留原有文件状态标志。
 
 ### 安全不变式
 
@@ -157,6 +157,7 @@ spill 文件以 `0600` 权限、`O_EXCL` 与随机名称在 `0700` 每进程目�
 - **进程内清理要求退出阶段仍能执行 JavaScript**——直接 `process.exit()`、默认未捕获异常和默认未处理 rejection 会发出 Node 同步 `exit` 事件。未安装 handler 时，`SIGTERM`、`SIGINT` 或 `SIGHUP` 的默认 OS 处置不会发出该事件；应用只有安装执行正常 dispose 或调用 `process.exit()` 的 handler 才能覆盖这些信号。`SIGKILL`、fatal OOM、`process.abort()`、native crash、断电，以及任何无法运行 JavaScript 的故障，都需要外部 supervisor、容器 init 或等价的 OS owner 负责。
 - **凭据清除依赖名称启发式规则**——只匹配 `*KEY*`／`*PASSWORD*`／`*SECRET*`／`*TOKEN*`；名称不同的 secret（例如 `*PASSPHRASE*`）会继续传递，对误删变量引入白名单属于已记录的后续工作。
 - **不会删除已完成的 spill 文件**——有界的完整输出恢复文件会在 OS tmpdir 下累积，直到外部机制进行清理；每进程私有 spill 目录仅在未持有任何已完成 spill 文件时于 JavaScript 可观察的退出阶段删除。
+- **创建它的 spawn worker 线程已消失的组长无法被回收**——创建子进程的 worker 线程是唯一等待它的线程，因此子进程存活时该 worker 崩溃或被终止，会让组长保持 defunct 直到宿主退出；Provider 仍会终止进程组中每个存活成员，但 `waitForExit()` 与 Provider 释放随后会等到宿主退出。
 - **同步宿主退出前刚启动的 spawn-worker 子进程可能存活**——worker 通过流报告子进程 pid，因此若宿主 `exit` handler 在该项到达前运行，这个窄窗口内没有 pid 可杀。正常 dispose 与之后的所有信号仍通过提供方进程组持有所有权。
 - **被删除的 spill 目录不会重建**——每进程私有目录只创建一次；被外部清理工具删除后，该进程内之后的每次 spill 都降级为内存尾部并记录一条 `error`，直到宿主重启。在 `ENOENT` 时重新创建一个新的随机目录是待办工作。
 

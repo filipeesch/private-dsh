@@ -75,21 +75,27 @@ export interface SpawnInternals {
   /** Reports one worker-spawn fallback warning; the provider latches it per provider. */
   onWorkerFallback?: ((reason: string) => void) | undefined
   /**
-   * Claim the provider's single spawn worker for one spawn. Returns undefined
-   * when the worker is already occupied by a still-running child, so the caller
-   * launches on the main thread instead of queueing behind that child.
+   * Claim one of the provider's spawn workers for one spawn. Returns undefined
+   * when every worker is already occupied by a still-running child, so the caller
+   * launches on the main thread instead of queueing behind those children.
    */
   acquireWorker?: (() => (() => void) | undefined) | undefined
+}
+
+/** Per-call stream options of the worker pool that this provider uses. */
+export interface SpawnWorkerStreamOptions {
+  /** Cancels a queued or running stream. */
+  readonly signal?: AbortSignal
+  /** Maximum items per delivered batch. */
+  readonly batchSize?: number
+  /** Call timeout in milliseconds; overrides the pool's default call timeout. */
+  readonly timeoutMs?: number
 }
 
 /** Structural view of one worker pool handled by this provider. */
 export interface SpawnWorkerStream {
   /** Run one iterable handler on a worker and yield bounded batches. */
-  stream<Item>(
-    handler: string,
-    input: unknown,
-    options?: { readonly signal?: AbortSignal; readonly batchSize?: number },
-  ): AsyncIterable<readonly Item[]>
+  stream<Item>(handler: string, input: unknown, options?: SpawnWorkerStreamOptions): AsyncIterable<readonly Item[]>
   /** Terminate this pool's workers. */
   dispose?(): Promise<void>
 }
@@ -230,6 +236,12 @@ function observeDirect(direct: Promise<SubprocessOutcome>): { settled: Promise<v
   return { settled, isSettled: () => isSettled }
 }
 
+/**
+ * Probe a process group with signal 0. The call throws an `ErrnoException` when the group is
+ * absent (ESRCH), which is the common outcome of every sweep. Capturing that exception's stack
+ * is about three quarters of the per-probe time, so `Error.stackTraceLimit` is zero for the
+ * one synchronous `process.kill` call and restored before any other code runs.
+ */
 function probeGroup(
   platform: NodeJS.Platform,
   pid: number,
@@ -237,8 +249,11 @@ function probeGroup(
   liveMember: { value: number | undefined },
   fallback: () => boolean,
 ): boolean {
+  const stackTraceLimit = Error.stackTraceLimit
+  Error.stackTraceLimit = 0
   try {
     process.kill(-pid, 0)
+    Error.stackTraceLimit = stackTraceLimit
     if (platform === 'linux') {
       const member = linuxGroupLiveMember(pid, liveMember.value)
       if (member === false) return false
@@ -246,6 +261,7 @@ function probeGroup(
     }
     return true
   } catch (error) {
+    Error.stackTraceLimit = stackTraceLimit
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ESRCH') return false
     /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
@@ -636,9 +652,9 @@ function spawnWorkerSubprocess(
   }
   const release = internals.acquireWorker?.()
   if (internals.acquireWorker !== undefined && release === undefined) {
-    // The single worker is streaming a still-running child (for example a
-    // background job). Running this spawn on the main thread avoids waiting
-    // behind that child for the worker slot.
+    // Every worker is streaming a still-running child (for example background
+    // jobs). Running this spawn on the main thread avoids waiting behind those
+    // children for a worker slot.
     startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env)
     return handle
   }
@@ -715,7 +731,14 @@ async function runWorkerSpawn(
     endStreams()
   }
   try {
-    for await (const batch of pool.stream<SpawnWorkerItem>('spawnProcess', request, { batchSize: 1, signal: workerSignal })) {
+    // The command's lifetime belongs to the spec's signal, graceMs, and the caller's timeout.
+    // The pool's default call timeout (60 s) would otherwise end a healthy command and
+    // terminate the worker that owns the child, leaving the child unreaped.
+    for await (const batch of pool.stream<SpawnWorkerItem>('spawnProcess', request, {
+      batchSize: 1,
+      signal: workerSignal,
+      timeoutMs: MAX_TIMER_DELAY_MS,
+    })) {
       for (const item of batch) {
         switch (item.kind) {
           case 'started':
@@ -757,6 +780,8 @@ async function runWorkerSpawn(
       startMainThreadFallback(spec, internals, platform, owner, stdout, stderr, direct, env, () => { state.settled = true })
       return
     }
+    // Rejecting `direct` makes the managed binding terminate the whole group (SIGTERM, then
+    // SIGKILL after graceMs). The leader may stay defunct when its worker thread is gone.
     rejectDirect(error)
     return
   } finally {

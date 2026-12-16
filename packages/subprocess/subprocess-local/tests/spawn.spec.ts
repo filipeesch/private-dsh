@@ -1235,6 +1235,43 @@ describe('coverage seams', () => {
     }
   })
 
+  it.each(['ESRCH', 'EPERM', 'live'] as const)(
+    'probes the group with the error stack capture off and restores the limit after a %s result',
+    async (outcome) => {
+      const running = spawnSubprocess(spec('sleep 60'), { platform: 'darwin' })
+      const realKill = process.kill.bind(process)
+      const limitBefore = Error.stackTraceLimit
+      const limitsDuringProbe: number[] = []
+      let rootPid: number | undefined
+      let probing = true
+      const killSpy = vi.spyOn(process, 'kill').mockImplementation((target, signal) => {
+        if (probing && typeof target === 'number' && target < 0 && signal === 0) {
+          rootPid ??= -target
+          limitsDuringProbe.push(Error.stackTraceLimit)
+          if (outcome === 'live') return true
+          throw Object.assign(new Error(outcome), { code: outcome })
+        }
+        return realKill(target, signal)
+      })
+      try {
+        running.terminate()
+        await vi.waitFor(() => { expect(limitsDuringProbe.length).toBeGreaterThan(0) })
+        expect(Error.stackTraceLimit).toBe(limitBefore)
+        expect(limitsDuringProbe.every(limit => limit === 0)).toBe(true)
+        // ESRCH ends the wait; EPERM and a live answer keep it pending until the probe is real again.
+        const settled = await running.waitForExit(AbortSignal.timeout(outcome === 'ESRCH' ? 2_000 : 60))
+        expect(settled).toBe(outcome === 'ESRCH')
+        probing = false
+        killSpy.mockRestore()
+        await running.done
+        await expect(running.waitForExit()).resolves.toBe(true)
+      } finally {
+        killSpy.mockRestore()
+        if (rootPid !== undefined) killGroup(rootPid, 'SIGKILL')
+      }
+    },
+  )
+
   it('treats an EPERM group probe as still alive', async () => {
     const running = spawnSubprocess(spec('sleep 60'), { platform: 'linux' })
     const realKill = process.kill.bind(process)

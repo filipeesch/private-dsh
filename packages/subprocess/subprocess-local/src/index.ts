@@ -2,9 +2,10 @@
  * Local Service Provider for the subprocess capability seam. Each spawn owns a
  * platform-selected managed range with the spec's per-stream stdio dispositions.
  * Normal disposal terminates and joins live ranges; Node's synchronous exit
- * phase force-stops any ranges the service still owns. It has no config: every
- * disposition and limit arrives on the spec, so deployment-varying choices
- * stay with the caller's config (the bash executor's, the LSP host's, …).
+ * phase force-stops any ranges the service still owns. Its only config field
+ * is `spawnWorkers`; every disposition and limit arrives on the spec, so
+ * deployment-varying choices stay with the caller's config (the bash
+ * executor's, the LSP host's, …).
  * @module @deepseek-ai/dsh-subprocess-local
  */
 
@@ -14,6 +15,7 @@ import { userInfo } from 'node:os'
 import { delimiter, extname, isAbsolute, resolve } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { Context } from '@deepseek-ai/cordis'
+import z from '@deepseek-ai/schemastery'
 import type * as NodePty from 'node-pty'
 import type { IPtyForkOptions, IWindowsPtyForkOptions } from 'node-pty'
 import { createLazyRequire } from '@deepseek-ai/dsh-lazy-require'
@@ -54,6 +56,19 @@ import type { ProcessInspector } from './process-inspector.ts'
 import { LocalTerminalHandle } from './terminal.ts'
 import { prepareShellActivity } from './shell-activity.ts'
 
+/** Default number of spawn worker threads (the `spawnWorkers` config). */
+const DEFAULT_SPAWN_WORKERS = 2
+
+/** Validated provider configuration. */
+export interface Config {
+  /**
+   * Maximum worker threads that start collected-output children. A command that
+   * runs for a long time occupies one worker; when every worker is occupied the
+   * next spawn starts on the main thread instead of waiting. Defaults to 2.
+   */
+  spawnWorkers?: number
+}
+
 const requireNodePty = createLazyRequire<typeof NodePty>('node-pty', import.meta.url)
 
 /** Load node-pty, reporting a missing or unloadable native module as `SUBPROCESS_PTY_UNAVAILABLE`. */
@@ -77,14 +92,20 @@ function loadNodePty(): typeof NodePty {
  * JavaScript-observable host exit also performs synchronous final termination.
  */
 export class LocalSubprocessRuntime extends SubprocessRuntime {
+  static Config: z<Config> = z.object({
+    spawnWorkers: z.natural().min(1).default(DEFAULT_SPAWN_WORKERS),
+  })
+
   /** Live handles retained for normal disposal and synchronous host-exit finalization. */
   private live = new Set<LocalSubprocessHandle>()
   /** One exit sweeper shared by every fallback-owned handle of this provider. */
   private readonly exitSweeper = new ExitSweeper()
   /** Lazily created spawn-worker pool, owned by this provider context. */
   private workerSpawnPoolInstance: SpawnWorkerStream | undefined
-  /** Number of in-flight spawn-worker streams occupying the single worker. */
+  /** Number of in-flight spawn-worker streams, each occupying one worker. */
   private workerSpawnActive = 0
+  /** Validated `spawnWorkers`: pool size and lease limit. */
+  private readonly spawnWorkers: number
   /** Provider-lifetime latch suppressing repeated spawn-worker fallback warnings. */
   private workerSpawnWarningIssued = false
   /** Live terminals retained through normal quiescence or host-exit finalization. */
@@ -110,8 +131,13 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
   /** Test hook for platform process inspection; production resolves lazily on terminal spawn. */
   terminalInspector: ProcessInspector | undefined
 
-  constructor(ctx: Context) {
+  constructor(ctx: Context, config: Config = {}) {
     super(ctx)
+    const spawnWorkers = config.spawnWorkers ?? DEFAULT_SPAWN_WORKERS
+    if (!Number.isSafeInteger(spawnWorkers) || spawnWorkers < 1) {
+      throw new Error(`subprocess-local: spawnWorkers must be a positive integer, got ${String(spawnWorkers)}`)
+    }
+    this.spawnWorkers = spawnWorkers
     ctx.effect(() => {
       const onHostExit = (): void => { this.terminateForHostExit() }
       process.prependListener('exit', onHostExit)
@@ -240,7 +266,7 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
       ...this.internals.workerPool !== undefined ? {} : { workerPool: this.workerSpawnPool() },
       onWorkerFallback: this.internals.onWorkerFallback ?? ((reason: string) => { this.warnWorkerFallback(reason) }),
       acquireWorker: this.internals.acquireWorker ?? (() => {
-        if (this.workerSpawnActive > 0) return undefined
+        if (this.workerSpawnActive >= this.spawnWorkers) return undefined
         this.workerSpawnActive += 1
         return () => { this.workerSpawnActive -= 1 }
       }),
@@ -310,9 +336,11 @@ export class LocalSubprocessRuntime extends SubprocessRuntime {
       this.workerSpawnPoolInstance = service.pool({
         name: 'subprocess-local-spawn',
         entry: new URL(import.meta.url.endsWith('.ts') ? './spawn-worker.ts' : './spawn-worker.js', import.meta.url),
-        size: 1,
+        size: this.spawnWorkers,
       })
     } catch (error: unknown) {
+      // The worker pool rejects a pool above its global worker ceiling here, so an oversized
+      // `spawnWorkers` surfaces as this one warning and every spawn then starts on the main thread.
       this.warnWorkerFallback(error instanceof Error ? error.message : String(error))
       return undefined
     }

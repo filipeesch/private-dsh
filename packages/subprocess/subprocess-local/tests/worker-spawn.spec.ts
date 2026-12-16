@@ -1,12 +1,16 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import WorkerPoolService from '@deepseek-ai/dsh-worker-pool'
+import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type { SubprocessHandle, SubprocessOutputReader, SubprocessSpawnSpec } from '@deepseek-ai/dsh-subprocess'
-import { spawnSubprocess, type LocalSubprocessHandle, type SpawnWorkerStream } from '../src/spawn.ts'
+import { spawnSubprocess, type LocalSubprocessHandle, type SpawnWorkerStream, type SpawnWorkerStreamOptions } from '../src/spawn.ts'
 
+const execFileAsync = promisify(execFile)
 const roots: string[] = []
 const contexts: Context[] = []
 
@@ -39,7 +43,7 @@ function spec(command: string, overrides: Partial<SubprocessSpawnSpec> = {}): Su
   }
 }
 
-async function workerPool(): Promise<SpawnWorkerStream> {
+async function workerPool(taskTimeoutMs?: number): Promise<SpawnWorkerStream> {
   const ctx = new Context()
   contexts.push(ctx)
   await ctx.plugin(WorkerPoolService)
@@ -47,6 +51,7 @@ async function workerPool(): Promise<SpawnWorkerStream> {
     name: `spawn-test-${Math.random().toString(36).slice(2)}`,
     entry: new URL('../src/spawn-worker.ts', import.meta.url),
     size: 1,
+    ...taskTimeoutMs === undefined ? {} : { taskTimeoutMs },
   })
 }
 
@@ -92,6 +97,13 @@ async function waitGone(pid: number, timeoutMs = 5_000): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 20))
   }
   throw new Error(`pid ${pid} still alive after ${timeoutMs}ms`)
+}
+
+/** Returns the `ps` state letter of a process, or undefined when it no longer exists (defunct processes report `Z`). */
+async function processState(pid: number): Promise<string | undefined> {
+  const { stdout } = await execFileAsync('ps', ['-o', 'stat=', '-p', String(pid)]).catch(() => ({ stdout: '' }))
+  const state = stdout.trim()
+  return state === '' ? undefined : state
 }
 
 const suite = process.platform === 'win32' ? describe.skip : describe
@@ -239,18 +251,84 @@ suite('worker-backed collected-output spawn', () => {
     expect(fallback).toHaveBeenCalledWith(expect.stringContaining('worker entry could not be loaded'))
   })
 
-  it('propagates a worker failure after the child started', async () => {
+  it('propagates a worker failure after the child started and kills the whole group', async () => {
+    const root = await freshRoot()
+    const pidFile = join(root, 'leader.pid')
+    const childFile = join(root, 'descendant.pid')
     const failure = new Error('worker crashed while streaming')
-    const failing: SpawnWorkerStream = {
-      async *stream<Item>(): AsyncGenerator<readonly Item[], void, void> {
-        const batch: readonly Item[] = [JSON.parse(JSON.stringify({ kind: 'started', pid: process.pid })) as Item]
-        yield batch
-        throw failure
+    const pool = await workerPool()
+    const crashing: SpawnWorkerStream = {
+      async *stream<Item>(
+        handler: string,
+        input: unknown,
+        options?: SpawnWorkerStreamOptions,
+      ): AsyncGenerator<readonly Item[], void, void> {
+        // Keep the real stream open so the child stays alive, then fail the way a pool timeout would.
+        for await (const batch of pool.stream<Item>(handler, input, options)) {
+          yield batch
+          const pid = Number(await waitForFile(childFile))
+          expect(Number.isSafeInteger(pid)).toBe(true)
+          throw failure
+        }
       },
     }
-    const handle = spawnSubprocess(spec('sleep 60'), { workerPool: failing, onWorkerFallback: () => {} })
+    const handle = spawnSubprocess(
+      spec(`echo $$ > ${pidFile}; sleep 60 & echo $! > ${childFile}; wait`, { graceMs: 200 }),
+      { workerPool: crashing, onWorkerFallback: () => {} },
+    )
     await expect(handle.done).rejects.toBe(failure)
-  })
+    const leader = Number(await waitForFile(pidFile))
+    const descendant = Number(await waitForFile(childFile))
+    await waitGone(descendant)
+    expect(await processState(descendant)).toBeUndefined()
+    // The leader was created by a worker thread that the failed stream terminated; it may stay
+    // defunct until the Host exits, so only its absence of a live state is asserted.
+    const leaderState = await processState(leader)
+    expect(leaderState === undefined || leaderState.startsWith('Z')).toBe(true)
+    // A defunct leader keeps its group visible to the probe, so the range wait stays pending until the
+    // host exits (documented in the subprocess-local README). A signalled wait still ends on abort.
+    if (leaderState !== undefined) {
+      await expect(handle.waitForExit(AbortSignal.timeout(300))).resolves.toBe(false)
+    }
+  }, 20_000)
+
+  it('worker path: a provider-initiated stop ends the group and reaps the leader before the stream is aborted', async () => {
+    const root = await freshRoot()
+    const pidFile = join(root, 'leader.pid')
+    const childFile = join(root, 'descendant.pid')
+    const pool = await workerPool()
+    const order: string[] = []
+    const observed: SpawnWorkerStream = {
+      async *stream<Item>(
+        handler: string,
+        input: unknown,
+        options?: SpawnWorkerStreamOptions,
+      ): AsyncGenerator<readonly Item[], void, void> {
+        options?.signal?.addEventListener('abort', () => { order.push('stream-abort') }, { once: true })
+        for await (const batch of pool.stream<Item>(handler, input, options)) {
+          for (const item of batch) order.push(`item:${(item as { kind: string }).kind}`)
+          yield batch
+        }
+      },
+    }
+    const controller = new AbortController()
+    const handle = spawnSubprocess(
+      spec(`echo $$ > ${pidFile}; sleep 60 & echo $! > ${childFile}; wait`, { graceMs: 1_000, signal: controller.signal }),
+      { workerPool: observed, onWorkerFallback: () => {} },
+    )
+    const leader = Number(await waitForFile(pidFile))
+    const descendant = Number(await waitForFile(childFile))
+    controller.abort(new Error('stop'))
+    await expect(handle.done).resolves.toMatchObject({ signal: 'SIGTERM' })
+    await expect(handle.waitForExit()).resolves.toBe(true)
+    await waitGone(descendant)
+    expect(await processState(descendant)).toBeUndefined()
+    expect(await processState(leader)).toBeUndefined()
+    expect(order.indexOf('item:exit')).toBeGreaterThan(-1)
+    // The stream ends by itself after the leader's exit item; an abort, if any, never precedes it.
+    const abortAt = order.indexOf('stream-abort')
+    expect(abortAt === -1 || abortAt > order.indexOf('item:exit')).toBe(true)
+  }, 20_000)
 
   it('reports the missing worker pool through the fallback reporter without changing the result', async () => {
     const fallback = vi.fn()
@@ -258,5 +336,27 @@ suite('worker-backed collected-output spawn', () => {
     const result = await finish(handle)
     expect(result.stdout.text).toBe('main-ok\n')
     expect(fallback).toHaveBeenCalledWith('worker pool service is not mounted')
+  })
+  it('worker path: a command outliving the pool call timeout finishes with the main-thread result', async () => {
+    const command = 'echo start; sleep 3; echo end'
+    const main = await finish(spawnSubprocess(spec(command)))
+    const pool = await workerPool(1_000)
+    const worker = await finish(spawnSubprocess(spec(command), { workerPool: pool, onWorkerFallback: () => {} }))
+    expect(main).toMatchObject({ exitCode: 0, stdout: { text: 'start\nend\n' } })
+    expect(worker).toEqual(main)
+  }, 20_000)
+
+  it('worker path: passes an explicit stream timeout so the pool default cannot end the command', async () => {
+    const seen: (number | undefined)[] = []
+    const pool = await workerPool()
+    const recording: SpawnWorkerStream = {
+      stream<Item>(handler: string, input: unknown, options?: SpawnWorkerStreamOptions) {
+        seen.push(options?.timeoutMs)
+        return pool.stream<Item>(handler, input, options)
+      },
+    }
+    const result = await finish(spawnSubprocess(spec('echo ok'), { workerPool: recording, onWorkerFallback: () => {} }))
+    expect(result.exitCode).toBe(0)
+    expect(seen).toEqual([MAX_TIMER_DELAY_MS])
   })
 })

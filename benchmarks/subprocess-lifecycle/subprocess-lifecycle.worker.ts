@@ -5,6 +5,7 @@ import { availableParallelism } from 'node:os'
 import { performance } from 'node:perf_hooks'
 import { Context } from '@deepseek-ai/cordis'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
+import type { SpawnWorkerStream } from '@deepseek-ai/dsh-subprocess-local/src/spawn.ts'
 import WorkerPoolService from '@deepseek-ai/dsh-worker-pool'
 import { assertBuiltBenchmarkRuntime } from '../support/built-worker.ts'
 
@@ -19,6 +20,12 @@ export interface SubprocessLifecycleReport {
   readonly exitProbeShare: number
   readonly spawnWallMs: number
   readonly peakRssMb: number
+  /** Long-running commands holding a worker while the spawns run. */
+  readonly longCommands: number
+  /** Configured `spawnWorkers`; undefined uses the provider default. */
+  readonly spawnWorkers: number | undefined
+  /** Spawns that reached the spawn worker pool; the rest started on the main thread. */
+  readonly workerSpawns: number
 }
 
 assertBuiltBenchmarkRuntime(import.meta.url, {
@@ -26,10 +33,16 @@ assertBuiltBenchmarkRuntime(import.meta.url, {
   '@deepseek-ai/dsh-worker-pool': import.meta.resolve('@deepseek-ai/dsh-worker-pool'),
 })
 
+/** Mirrors the provider's `spawnWorkers` default so the observed pool matches it. */
+const DEFAULT_BENCH_SPAWN_WORKERS = 2
 const GROUP_COUNT = 9
 const GROUP_MEMBERS = 4
 const SPAWN_COUNT = 40
 const cwd = process.cwd()
+/** Optional second argument: number of long commands started before the measured spawns. */
+const longCommands = Number(process.argv[3] ?? 0)
+/** Optional third argument: `spawnWorkers` for the provider; omitted keeps the provider default. */
+const spawnWorkers = process.argv[4] === undefined ? undefined : Number(process.argv[4])
 const loadProcesses = Math.max(48, availableParallelism() * 12)
 const busy: ChildProcess[] = []
 const ctx = new Context()
@@ -41,8 +54,29 @@ try {
     busy.push(child)
   }
   await ctx.plugin(WorkerPoolService)
-  await ctx.plugin(LocalSubprocessRuntime)
+  await ctx.plugin(LocalSubprocessRuntime, spawnWorkers === undefined ? {} : { spawnWorkers })
   const collect = { maxBytes: 64_000 }
+  let workerSpawns = 0
+  const realPool = ctx.workerPool.pool({
+    name: 'bench-spawn-pool',
+    entry: new URL(import.meta.resolve('@deepseek-ai/dsh-subprocess-local').replace(/index\.js$/, 'spawn-worker.js')),
+    size: spawnWorkers ?? DEFAULT_BENCH_SPAWN_WORKERS,
+  })
+  ;(ctx.subprocess as InstanceType<typeof LocalSubprocessRuntime>).internals = {
+    workerPool: {
+      stream<Item>(handler: string, input: unknown, options?: Parameters<SpawnWorkerStream['stream']>[2]) {
+        workerSpawns += 1
+        return realPool.stream<Item>(handler, input, options)
+      },
+      dispose: async () => { await realPool.dispose() },
+    },
+  }
+  const longHandles = Array.from({ length: longCommands }, () => ctx.subprocess.spawn({
+    argv: ['bash', '-c', 'sleep 120'],
+    cwd,
+    stdio: { stdin: 'ignore', stdout: collect, stderr: collect },
+    graceMs: 200,
+  }))
   let survivingCount = 0
   for (let index = 0; index < GROUP_COUNT; index += 1) {
     const members = Array.from({ length: GROUP_MEMBERS }, () => 'sleep 120 >/dev/null 2>&1 &').join(' ')
@@ -56,6 +90,7 @@ try {
     survivingCount += 1
   }
   await new Promise(resolve => setTimeout(resolve, 250))
+  const workerSpawnsBeforeMeasurement = workerSpawns
 
   let probeMs = 0
   const originalKill = process.kill
@@ -102,7 +137,11 @@ try {
       exitProbeShare: wallMs > 0 ? probeMs / wallMs : 0,
       spawnWallMs: wallMs,
       peakRssMb: Math.round(process.resourceUsage().maxRSS / 102.4) / 10,
+      longCommands,
+      spawnWorkers,
+      workerSpawns: workerSpawns - workerSpawnsBeforeMeasurement,
     }
+    for (const handle of longHandles) handle.terminate()
   }
   await ctx.fiber.dispose()
 } finally {
