@@ -1,0 +1,19 @@
+# Bilingual-pair consistency record for 2026-12-16-spawn-worker-command-lifetime.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write .agents/notes/implemented/bug-fix/2026-12-16-spawn-worker-command-lifetime.md
+/agent-note-spawn-worker-command-lifetime:
+  en: bbe7621db60226ef
+  zh: b02105152579b9eb
+/agent-note-spawn-worker-command-lifetime/problem:
+  en: d085a55c90c2ec04
+  zh: e0c328ed8bb7ebcd
+/agent-note-spawn-worker-command-lifetime/decision:
+  en: a75e2db8e3f1691a
+  zh: 1842e4795e5fbd6e
+/agent-note-spawn-worker-command-lifetime/alternatives-considered:
+  en: 9049db8cbe44bba9
+  zh: daf54e0d9821c6f0
+/agent-note-spawn-worker-command-lifetime/consequences:
+  en: ffc5c1b7846a909d
+  zh: dfa34e13af04ec73
