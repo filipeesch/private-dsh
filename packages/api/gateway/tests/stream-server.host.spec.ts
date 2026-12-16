@@ -651,6 +651,103 @@ describe('Remote stream mux server uplink', () => {
   })
 })
 
+function steppingClock(stepMs: number): { readonly now: () => number; advance(ms: number): void } {
+  let time = 0
+  return {
+    now: () => {
+      const value = time
+      time += stepMs
+      return value
+    },
+    advance: (ms) => { time += ms },
+  }
+}
+
+describe('Remote stream slow-frame diagnostics', () => {
+  it('logs one endpoint warning for ten slow frames in a minute and delivers the frames unchanged', async () => {
+    const clock = steppingClock(60)
+    const logger = { warn: vi.fn() }
+    const values = Array.from({ length: 10 }, (_value, index) => `value-${String(index)}`)
+    const entry = await startMux(
+      async () => (async function* () { for (const value of values) yield value })(),
+      2_000,
+      262_144,
+      true,
+      undefined,
+      { logger, now: clock.now },
+    )
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    client.send(openFrame('slow', 'fixture/slow'))
+    await vi.waitFor(() => { expect(frames.at(-1)).toEqual({ type: 'end', streamId: 'slow' }) })
+    expect(frames.slice(0, -1)).toEqual(values.map(value => ({ type: 'item', streamId: 'slow', value })))
+    expect(logger.warn).toHaveBeenCalledOnce()
+    const message = String(logger.warn.mock.calls[0]?.[0])
+    expect(message).toContain('fixture/slow')
+    expect(message).toContain(String(Buffer.byteLength(JSON.stringify({ type: 'item', streamId: 'slow', value: values[0] }), 'utf8')))
+    client.close()
+    await once(client, 'close')
+  })
+
+  it('logs no warning for frames that serialize within 50 ms', async () => {
+    const clock = steppingClock(25)
+    const logger = { warn: vi.fn() }
+    const values = ['fast-1', 'fast-2']
+    const entry = await startMux(
+      async () => (async function* () { for (const value of values) yield value })(),
+      2_000,
+      262_144,
+      true,
+      undefined,
+      { logger, now: clock.now },
+    )
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    client.send(openFrame('fast', 'fixture/fast'))
+    await vi.waitFor(() => { expect(frames.at(-1)).toEqual({ type: 'end', streamId: 'fast' }) })
+    expect(frames.slice(0, -1)).toEqual(values.map(value => ({ type: 'item', streamId: 'fast', value })))
+    expect(logger.warn).not.toHaveBeenCalled()
+    client.close()
+    await once(client, 'close')
+  })
+
+  it('allows another warning for the same endpoint after a minute and keeps endpoints separate', async () => {
+    const clock = steppingClock(60)
+    const logger = { warn: vi.fn() }
+    let run = 0
+    const entry = await startMux(
+      async endpoint => (async function* () {
+        if (endpoint === 'fixture/other') yield 'other'
+        else yield `same-${String(run)}`
+      })(),
+      2_000,
+      262_144,
+      true,
+      undefined,
+      { logger, now: clock.now },
+    )
+    const client = await connect(entry.url)
+    const frames = collectFrames(client)
+    for (const streamId of ['first', 'other', 'second']) {
+      client.send(openFrame(streamId, streamId === 'other' ? 'fixture/other' : 'fixture/same'))
+      await vi.waitFor(() => {
+        const last = frames.at(-1)
+        expect(last === undefined ? undefined : (last as { streamId?: string }).streamId).toBe(streamId)
+      })
+      // Advance past any pending send before the next stream.
+      await vi.waitFor(() => { expect(frames.some(frame => frame.type === 'end' && frame.streamId === streamId)).toBe(true) })
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(2)
+    clock.advance(60_000)
+    run += 1
+    client.send(openFrame('later', 'fixture/same'))
+    await vi.waitFor(() => { expect(frames.some(frame => frame.type === 'end' && frame.streamId === 'later')).toBe(true) })
+    expect(logger.warn).toHaveBeenCalledTimes(3)
+    client.close()
+    await once(client, 'close')
+  })
+})
+
 const mapFailure: RemoteStreamFailureMapper = (error) => {
   const remote = remoteErrorOf(error)
   if (remote !== undefined) return { code: remote.code, message: remote.message, details: remote.details }
@@ -667,12 +764,14 @@ async function startMux(
   streamInboxBytes = 262_144,
   compression = true,
   peer?: PeerScope,
+  diagnostics?: { readonly logger?: { warn(message: string): void }; readonly now?: () => number },
 ): Promise<RunningMux> {
   const admitted = peer ?? await fixturePeer()
   const mux = new RemoteStreamMuxServer(open, mapFailure, {
     heartbeatIntervalMs,
     streamInboxBytes,
     compression,
+    ...diagnostics,
   })
   const http = createServer()
   http.on('upgrade', (request, socket, head) => { mux.handleUpgrade(request, socket, head, admitted) })

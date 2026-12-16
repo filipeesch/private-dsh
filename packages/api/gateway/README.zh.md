@@ -108,4 +108,4 @@ Client waterfall 的 Context 解析保持同步。解析器可以返回借用的
 
 </details>
 
-./stream-protocol 导出为原生桌面调用方提供共享的 Remote 流帧格式和解析器。它们与浏览器客户端使用同一个经过认证的 WebSocket 端点。
+./stream-protocol 导出为原生桌面调用方提供共享的 Remote 流帧格式和解析器。它们与浏览器客户端使用同一个经过认证的 WebSocket 端点。单个出站流帧的 JSON 序列化超过 50 ms 时，Gateway 会记录一条点名 endpoint 及其 UTF-8 字节大小的警告，每个 endpoint 每分钟最多一次，且不改变帧内容、顺序或投递。

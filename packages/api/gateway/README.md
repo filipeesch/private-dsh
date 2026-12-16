@@ -108,4 +108,4 @@ None.
 
 </details>
 
-The ./stream-protocol export supplies the shared Remote stream framing and parser to native Desktop callers. These callers use the same authenticated WebSocket endpoint as the browser client.
+The ./stream-protocol export supplies the shared Remote stream framing and parser to native Desktop callers. These callers use the same authenticated WebSocket endpoint as the browser client. One outbound stream frame whose JSON serialization takes longer than 50 ms logs a warning naming the endpoint and its UTF-8 byte size, at most once per endpoint per minute, without changing frame content, order, or delivery.

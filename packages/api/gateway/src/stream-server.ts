@@ -40,6 +40,10 @@ type BoundStreamOpener = (
 export type RemoteStreamFailureMapper = (error: unknown) => RemoteStreamFailure
 
 const MAX_MISSED_HEARTBEATS = 2
+/** Frame serialization time above which the gateway logs one endpoint warning. */
+const SLOW_FRAME_SERIALIZATION_MS = 50
+/** Minimum interval between slow-frame warnings for one endpoint. */
+const SLOW_FRAME_WARNING_INTERVAL_MS = 60_000
 
 /** Carrier options for {@link RemoteStreamMuxServer}. */
 export interface RemoteStreamMuxServerOptions {
@@ -49,6 +53,10 @@ export interface RemoteStreamMuxServerOptions {
   readonly streamInboxBytes: number
   /** Whether accepted connections negotiate the `permessage-deflate` extension. */
   readonly compression: boolean
+  /** Slow-frame warning logger; defaults to the console warning channel. */
+  readonly logger?: { warn(message: string): void }
+  /** Clock used for frame timing and warning throttling; defaults to `performance.now`. */
+  readonly now?: () => number
 }
 
 /** Own the no-server WebSocket acceptor and every active logical stream. */
@@ -57,6 +65,10 @@ export class RemoteStreamMuxServer {
   private readonly heartbeatIntervalMs: number
   private readonly streamInboxBytes: number
   private readonly compression: boolean
+  private readonly logger: { warn(message: string): void }
+  private readonly now: () => number
+  /** Last warning time per endpoint; bounded by the live endpoint set and never pruned. */
+  private readonly lastSlowFrameWarning = new Map<string, number>()
   private readonly connections = new Set<Promise<void>>()
   private readonly missedHeartbeats = new WeakMap<WebSocket, number>()
   private heartbeatTimer: NodeJS.Timeout | undefined
@@ -74,6 +86,8 @@ export class RemoteStreamMuxServer {
     this.heartbeatIntervalMs = options.heartbeatIntervalMs
     this.streamInboxBytes = options.streamInboxBytes
     this.compression = options.compression
+    this.logger = options.logger ?? console
+    this.now = options.now ?? (() => performance.now())
     this.server = new WebSocketServer({
       noServer: true,
       // `ws` ignores its own `threshold` option while context takeover is
@@ -102,6 +116,8 @@ export class RemoteStreamMuxServer {
         this.open(endpoint, payload, uplink, peer, control, window)
       const connection = new RemoteStreamMuxConnection(
         websocket, bound, this.failure, this.streamInboxBytes, this.compression, alive,
+        (endpoint, bytes, elapsedMs) => { this.warnSlowFrame(endpoint, bytes, elapsedMs) },
+        this.now,
       )
       const done = connection.run().catch((error: unknown) => {
         console.error('[api-gateway] Remote stream connection failed:', error)
@@ -125,6 +141,16 @@ export class RemoteStreamMuxServer {
     })
     await closed.promise
     await Promise.all(this.connections)
+  }
+
+  private warnSlowFrame(endpoint: string, bytes: number, elapsedMs: number): void {
+    const now = this.now()
+    const last = this.lastSlowFrameWarning.get(endpoint)
+    if (last !== undefined && now - last < SLOW_FRAME_WARNING_INTERVAL_MS) return
+    this.lastSlowFrameWarning.set(endpoint, now)
+    this.logger.warn(
+      `api gateway: Remote stream frame for endpoint ${JSON.stringify(endpoint)} took ${Math.round(elapsedMs)} ms to serialize (${bytes} bytes)`,
+    )
   }
 
   /** Start one `unref()` timer after the first upgrade; it spans empty-client periods until close(). */
@@ -169,6 +195,8 @@ class RemoteStreamMuxConnection {
     private readonly streamInboxBytes: number,
     private readonly compression: boolean,
     private readonly alive: () => void,
+    private readonly slowFrame: (endpoint: string, bytes: number, elapsedMs: number) => void,
+    private readonly now: () => number,
   ) {}
 
   /**
@@ -273,7 +301,7 @@ class RemoteStreamMuxConnection {
         frameOverheadBytes: Buffer.byteLength(JSON.stringify({ type: 'item', streamId, value: null }), 'utf8') - 'null'.length,
       })
       for await (const value of source) {
-        await this.send({ type: 'item', streamId, value })
+        await this.send({ type: 'item', streamId, value }, endpoint)
       }
       outcome = { failed: false }
     } catch (error) {
@@ -287,24 +315,24 @@ class RemoteStreamMuxConnection {
       // end); the Client is still waiting for that terminal frame. Any other
       // abort is a cancellation.
       const reason: unknown = active.abort.signal.reason
-      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, reason)
+      if (remoteErrorOf(reason) !== undefined) await this.sendFailure(streamId, endpoint, reason)
       return
     }
     if (outcome.failed) {
-      await this.sendFailure(streamId, outcome.error)
+      await this.sendFailure(streamId, endpoint, outcome.error)
       return
     }
     try {
-      await this.send({ type: 'end', streamId })
+      await this.send({ type: 'end', streamId }, endpoint)
     } catch (error) {
-      await this.sendFailure(streamId, error)
+      await this.sendFailure(streamId, endpoint, error)
     }
   }
 
-  private async sendFailure(streamId: string, error: unknown): Promise<void> {
+  private async sendFailure(streamId: string, endpoint: string, error: unknown): Promise<void> {
     if (this.socket.readyState !== WebSocket.OPEN) return
     try {
-      await this.send({ type: 'error', streamId, error: this.failure(error) })
+      await this.send({ type: 'error', streamId, error: this.failure(error) }, endpoint)
     } catch {
       // A terminal frame that cannot be encoded or written leaves the
       // logical stream ambiguous, so fail the physical generation.
@@ -312,12 +340,17 @@ class RemoteStreamMuxConnection {
     }
   }
 
-  private send(message: RemoteStreamServerMessage): Promise<void> {
+  private send(message: RemoteStreamServerMessage, endpoint: string): Promise<void> {
     let text: string
+    const started = this.now()
     try {
       text = JSON.stringify(message)
     } catch (cause) {
       return Promise.reject(new Error('api gateway: Remote stream item is not JSON serializable', { cause }))
+    }
+    const elapsedMs = this.now() - started
+    if (elapsedMs > SLOW_FRAME_SERIALIZATION_MS) {
+      this.slowFrame(endpoint, Buffer.byteLength(text, 'utf8'), elapsedMs)
     }
     const delivery = this.writes.then(() => new Promise<void>((resolve, reject) => {
       if (this.socket.readyState !== WebSocket.OPEN) {
