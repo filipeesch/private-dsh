@@ -218,6 +218,68 @@ function directChildResult(child: ChildProcess): Promise<SubprocessOutcome> {
   })
 }
 
+function observeDirect(direct: Promise<SubprocessOutcome>): { settled: Promise<void>; isSettled: () => boolean } {
+  let isSettled = false
+  const settled = new Promise<void>((resolve) => {
+    const settle = (): void => {
+      isSettled = true
+      resolve()
+    }
+    void direct.then(settle, settle)
+  })
+  return { settled, isSettled: () => isSettled }
+}
+
+function probeGroup(
+  platform: NodeJS.Platform,
+  pid: number,
+  linuxGroupLiveMember: (processGroupId: number, knownMember: number | undefined) => number | false | undefined,
+  liveMember: { value: number | undefined },
+  fallback: () => boolean,
+): boolean {
+  try {
+    process.kill(-pid, 0)
+    if (platform === 'linux') {
+      const member = linuxGroupLiveMember(pid, liveMember.value)
+      if (member === false) return false
+      if (member !== undefined) liveMember.value = member
+    }
+    return true
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ESRCH') return false
+    /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
+    if (code === 'EPERM') return true
+    return fallback()
+    /* v8 ignore stop */
+  }
+}
+
+function ownerWaitForExit(
+  state: { stopped: boolean },
+  directSettlement: Promise<void>,
+  alive: () => boolean,
+  sweeper: ExitSweeper,
+): () => Promise<void> {
+  let observation: Promise<void> | undefined
+  return async () => {
+    /* v8 ignore next -- bindManagedProcess memoizes this owner wait; the guard only
+       protects direct internal re-entry after signal() observed absence. */
+    if (state.stopped) return
+    observation ??= (async () => {
+      await directSettlement
+      if (state.stopped) return
+      if (!alive()) {
+        state.stopped = true
+        return
+      }
+      await sweeper.observe(alive)
+      state.stopped = true
+    })()
+    await observation
+  }
+}
+
 function fallbackOwner(
   platform: NodeJS.Platform,
   pid: number | undefined,
@@ -228,39 +290,16 @@ function fallbackOwner(
   sweeper: ExitSweeper,
 ): BoundProcessOwner {
   const state = { stopped: false }
-  let directSettled = false
-  const directSettlement = new Promise<void>((resolve) => {
-    const settle = (): void => {
-      directSettled = true
-      resolve()
-    }
-    void direct.then(settle, settle)
-  })
-  let observation: Promise<void> | undefined
-  let liveMember: number | undefined
+  const directExit = observeDirect(direct)
+  const liveMember: { value: number | undefined } = { value: undefined }
 
   const alive = (): boolean => {
     if (state.stopped || pid === undefined) return false
     if (platform === 'win32') return child.exitCode === null && child.signalCode === null
     // A live leader guarantees its process group exists; probing before the
     // direct child settles only occupies the main thread.
-    if (!directSettled) return true
-    try {
-      process.kill(-pid, 0)
-      if (platform === 'linux') {
-        const member = linuxGroupLiveMember(pid, liveMember)
-        if (member === false) return false
-        if (member !== undefined) liveMember = member
-      }
-      return true
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ESRCH') return false
-      /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
-      if (code === 'EPERM') return true
-      return child.exitCode === null && child.signalCode === null
-      /* v8 ignore stop */
-    }
+    if (!directExit.isSettled()) return true
+    return probeGroup(platform, pid, linuxGroupLiveMember, liveMember, () => child.exitCode === null && child.signalCode === null)
   }
 
   return {
@@ -273,22 +312,7 @@ function fallbackOwner(
       signalTree(platform, pid, signal, child, taskkill)
       sweeper.sweepNow()
     },
-    waitForExit: async () => {
-      /* v8 ignore next -- bindManagedProcess memoizes this owner wait; the guard only
-         protects direct internal re-entry after signal() observed absence. */
-      if (state.stopped) return
-      observation ??= (async () => {
-        await directSettlement
-        if (state.stopped) return
-        if (!alive()) {
-          state.stopped = true
-          return
-        }
-        await sweeper.observe(alive)
-        state.stopped = true
-      })()
-      await observation
-    },
+    waitForExit: ownerWaitForExit(state, directExit.settled, alive, sweeper),
     terminateForHostExit: () => {
       if (state.stopped) return
       signalTree(platform, pid, 'SIGKILL', child, taskkill)
@@ -496,38 +520,15 @@ function workerOwner(
   linuxGroupLiveMember: (processGroupId: number, knownMember: number | undefined) => number | false | undefined,
 ): WorkerOwner {
   const state = { stopped: false }
-  let directSettled = false
+  const directExit = observeDirect(direct)
+  const liveMember: { value: number | undefined } = { value: undefined }
   let pid: number | undefined
   let pendingSignal: 'SIGTERM' | 'SIGKILL' | undefined
-  let liveMember: number | undefined
-  let observation: Promise<void> | undefined
-  const directSettlement = new Promise<void>((resolve) => {
-    const settle = (): void => {
-      directSettled = true
-      resolve()
-    }
-    void direct.then(settle, settle)
-  })
   const alive = (): boolean => {
     if (state.stopped) return false
-    if (pid === undefined) return !directSettled
-    if (!directSettled) return true
-    try {
-      process.kill(-pid, 0)
-      if (platform === 'linux') {
-        const member = linuxGroupLiveMember(pid, liveMember)
-        if (member === false) return false
-        if (member !== undefined) liveMember = member
-      }
-      return true
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code
-      if (code === 'ESRCH') return false
-      /* v8 ignore start -- EPERM and non-POSIX negative-pid failures are platform defenses. */
-      if (code === 'EPERM') return true
-      return !directSettled
-      /* v8 ignore stop */
-    }
+    if (pid === undefined) return !directExit.isSettled()
+    if (!directExit.isSettled()) return true
+    return probeGroup(platform, pid, linuxGroupLiveMember, liveMember, () => !directExit.isSettled())
   }
   const send = (signal: 'SIGTERM' | 'SIGKILL'): void => {
     if (pid === undefined) {
@@ -560,20 +561,7 @@ function workerOwner(
       send(signal)
       sweeper.sweepNow()
     },
-    waitForExit: async () => {
-      if (state.stopped) return
-      observation ??= (async () => {
-        await directSettlement
-        if (state.stopped) return
-        if (!alive()) {
-          state.stopped = true
-          return
-        }
-        await sweeper.observe(alive)
-        state.stopped = true
-      })()
-      await observation
-    },
+    waitForExit: ownerWaitForExit(state, directExit.settled, alive, sweeper),
     terminateForHostExit: () => {
       if (state.stopped) return
       if (pid === undefined) {

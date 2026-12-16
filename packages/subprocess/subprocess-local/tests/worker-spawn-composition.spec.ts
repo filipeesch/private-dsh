@@ -34,6 +34,9 @@ async function composition(root: string, withWorker: boolean): Promise<Context> 
   await ctx.loader.create({ name: 'cordis:include', config: { path: pathToFileURL(configPath).href } })
   await ctx.loader.await()
   for (const entry of ctx.loader.entries()) await entry.fiber?.await()
+  // Force the POSIX fallback owner so the worker path is exercised on Linux runners too,
+  // where native scope containment would otherwise bypass the fallback spawn.
+  ;(ctx.subprocess as LocalSubprocessRuntime).internals = { platform: 'darwin' }
   return ctx
 }
 
