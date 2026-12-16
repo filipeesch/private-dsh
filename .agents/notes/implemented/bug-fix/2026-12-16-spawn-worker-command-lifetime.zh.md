@@ -14,7 +14,7 @@ Status: implemented
 
 **停止先结束进程组，再释放流。** 由 Provider 发起的停止（`terminate`、abort、释放、宽限后的 SIGKILL）从主线程向进程组发信号，流在 worker 报告组长 `exit` 后自行结束；worker 自己的事件循环回收组长。子进程已启动后流失败时，命令被拒绝，该拒绝使受管绑定终止整个进程组，因此不会留下存活成员。
 
-**worker 带着存活子进程消失会留下 defunct 组长。** Node 没有回收其他线程子进程的 API，主线程也无法等待它。创建它的 worker 被终止或崩溃时，组长会保持 defunct 直到宿主退出。Provider 只保证进程组中没有存活进程。在 macOS 上，只剩僵尸进程的进程组会被探测为仍存在，因此该命令的 `waitForExit()` 不会 resolve，Provider 的释放会等到关闭期限。这一点已写入 `subprocess-local` README，并由测试固定。
+**worker 带着存活子进程消失会留下 defunct 组长。** Node 没有回收其他线程子进程的 API，主线程也无法等待它。创建它的 worker 被终止或崩溃时，组长会保持 defunct 直到宿主退出。Provider 只保证进程组中没有存活进程。在 macOS 上，只剩僵尸进程的进程组会被探测为仍存在，因此该命令的 `waitForExit()` 不会 resolve，Provider 的释放会等到关闭期限；在 Linux 上探测读取 `/proc`，把僵尸视为已消失，等待会 resolve。这一点已写入 `subprocess-local` README，并由测试固定。
 
 **`spawnWorkers` 决定 worker 数量。** Provider 配置字段 `spawnWorkers`（默认 2）既是池大小也是租约上限；当所有 worker 都在运行命令时，下一次 spawn 在主线程启动，这样需要释放另一个命令的后台作业不会死锁。
 
@@ -34,4 +34,4 @@ Status: implemented
 
 ## Consequences
 
-调用方允许的任意长度的健康命令都经 worker 运行，没有进程组成员能比停止或失败的流活得更久。代价是 worker 线程带着存活子进程消失时会留下 defunct 组长（且该命令的 `waitForExit()` 不会 resolve），以及 `spawnWorkers` 大于 1 时多一个 worker 线程（空闲 worker 在池的空闲超时后退出）。
+调用方允许的任意长度的健康命令都经 worker 运行，没有进程组成员能比停止或失败的流活得更久。代价是 worker 线程带着存活子进程消失时会留下 defunct 组长（且在 macOS 上该命令的 `waitForExit()` 不会 resolve），以及 `spawnWorkers` 大于 1 时多一个 worker 线程（空闲 worker 在池的空闲超时后退出）。

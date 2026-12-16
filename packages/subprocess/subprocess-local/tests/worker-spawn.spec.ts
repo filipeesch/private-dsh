@@ -285,10 +285,14 @@ suite('worker-backed collected-output spawn', () => {
     // defunct until the Host exits, so only its absence of a live state is asserted.
     const leaderState = await processState(leader)
     expect(leaderState === undefined || leaderState.startsWith('Z')).toBe(true)
-    // A defunct leader keeps its group visible to the probe, so the range wait stays pending until the
-    // host exits (documented in the subprocess-local README). A signalled wait still ends on abort.
-    if (leaderState !== undefined) {
+    // macOS reports a group whose only member is a defunct leader as present (EPERM), so the range wait
+    // stays pending until the host exits (documented in the subprocess-local README). Linux reads
+    // /proc, treats a zombie as gone, and resolves the wait. A wait with a signal still ends on abort.
+    if (leaderState !== undefined && process.platform === 'darwin') {
       await expect(handle.waitForExit(AbortSignal.timeout(300))).resolves.toBe(false)
+    }
+    if (process.platform === 'linux') {
+      await expect(handle.waitForExit(AbortSignal.timeout(3_000))).resolves.toBe(true)
     }
   }, 20_000)
 
